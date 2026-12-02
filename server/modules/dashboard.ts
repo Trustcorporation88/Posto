@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { and, eq, gte, lt } from "drizzle-orm";
 import { z } from "zod";
-import { businessFuelReadings } from "../../drizzle/schema";
+import { businessFixedCosts, businessFuelReadings, businessPaymentFeeRates } from "../../drizzle/schema";
 import { canReadCash } from "../../lib/business/cash-domain";
 import {
   aggregateDailyFuel,
@@ -103,6 +103,22 @@ async function analyticsRows(scope: { organizationId: number; locationId: number
     );
 }
 
+async function costSetupCounts(scope: { organizationId: number; locationId: number }) {
+  const db = await getDb();
+  if (!db) return { feeMethods: 0, fixedCosts: 0 };
+  const [rates, fixed] = await Promise.all([
+    db
+      .selectDistinct({ method: businessPaymentFeeRates.paymentMethod })
+      .from(businessPaymentFeeRates)
+      .where(and(eq(businessPaymentFeeRates.organizationId, scope.organizationId), eq(businessPaymentFeeRates.locationId, scope.locationId))),
+    db
+      .select({ id: businessFixedCosts.id })
+      .from(businessFixedCosts)
+      .where(and(eq(businessFixedCosts.organizationId, scope.organizationId), eq(businessFixedCosts.locationId, scope.locationId))),
+  ]);
+  return { feeMethods: rates.length, fixedCosts: fixed.length };
+}
+
 async function nozzlesWithBaseline(scope: { organizationId: number; locationId: number }) {
   const db = await getDb();
   if (!db) return new Set<number>();
@@ -183,10 +199,11 @@ export const dashboardRouter = router({
 
     let setup = null;
     if (MANAGERS.includes(s.role) && fuelToday) {
-      const [members, invitations, baselines] = await Promise.all([
+      const [members, invitations, baselines, costCounts] = await Promise.all([
         listMembers(s.fuel.organizationId, s.fuel.locationId),
         listInvitations(s.fuel.organizationId, s.fuel.locationId),
         nozzlesWithBaseline(s.fuel),
+        costSetupCounts(s.fuel),
       ]);
       const activeNozzles = fuelToday.nozzles.filter((nozzle) => nozzle.active);
       setup = setupSteps({
@@ -199,6 +216,8 @@ export const dashboardRouter = router({
         teamMembers: members.length,
         pendingInvites: invitations.length,
         cashTurns: (closings?.totalCount ?? 0) + (cash?.activeOpening ? 1 : 0),
+        feeRates: costCounts.feeMethods,
+        fixedCosts: costCounts.fixedCosts,
       });
     }
 

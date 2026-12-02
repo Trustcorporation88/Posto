@@ -10,6 +10,7 @@ export type HelpSectionId =
   | "caixa"
   | "pista"
   | "relatorios"
+  | "despesas"
   | "equipe"
   | "duvidas";
 
@@ -80,26 +81,67 @@ export const HELP_SECTIONS: HelpSection[] = [
   },
   {
     id: "painel",
-    title: "Painel",
-    summary: "O resumo do posto, atualizado a cada minuto.",
+    title: "Painel: lucro do dia e do mês",
+    summary: "Quanto o posto lucrou, com todos os custos, e para onde o mês vai.",
     icon: "home",
     roles: DASHBOARD_ROLES,
     blocks: [
+      { kind: "text", text: "Proprietário, gerente e consulta financeira veem o resultado. Caixa e frentista veem só o turno e a pista do dia." },
+      {
+        kind: "table",
+        head: ["Linha", "De onde vem"],
+        rows: [
+          ["Venda de combustível", "Litros pelas leituras de encerrante × preço vigente."],
+          ["− Custo do combustível", "Custo médio das cargas recebidas, no momento da venda."],
+          ["= Margem bruta", "Quanto sobra do combustível antes dos demais custos."],
+          ["− Taxas de Pix e cartão", "Taxa cadastrada em Despesas × recebimentos eletrônicos do caixa no dia."],
+          ["− Despesas do dia", "Lançamentos avulsos com a data do dia, em Despesas."],
+          ["− Custos fixos", "Cada custo fixo mensal dividido pelos dias do mês."],
+          ["= Lucro do dia", "Resultado operacional do dia."],
+        ],
+      },
       {
         kind: "list",
+        title: "O que mais aparece",
         items: [
-          "Mês atual: galonagem, faturamento e margem estimados, preço e margem por litro, média diária e comparação com os mesmos dias do mês anterior.",
-          "Simulação de fechamento: quanto o mês deve fechar em litros, faturamento e margem se o ritmo dos dias já fechados continuar, comparado com a média mensal dos últimos 12 meses, no total e por combustível.",
-          "Últimos 12 meses: galonagem por mês separada por combustível, faturamento por mês, total do ano, média mensal e melhor mês.",
-          "Galonagem por dia do mês e cobertura de estoque: quantos dias cada combustível aguenta no consumo médio dos últimos 30 dias.",
-          "Caixa: turno aberto, operador, dinheiro esperado na gaveta, Pix, débito e crédito lançados e os últimos fechamentos.",
-          "Pista hoje: litros, venda, margem, tanques com diferença de medição, últimos 7 dias e estoque de cada tanque.",
+          "Combustíveis no dia: litros, venda e margem por litro de cada produto, comparada com a média do mês e dos últimos 12 meses.",
+          "Mês: lucro acumulado, lucro projetado, volume acumulado e volume estimado do mês, mais o ponto de equilíbrio (litros por dia que pagam os custos fixos).",
+          "Gráficos: lucro por dia, volume diário por combustível e margem por litro nos últimos 12 meses.",
+          "Estratégias de melhoria: alertas e oportunidades calculados com os seus números, como queda de margem, dia fraco da semana, peso das taxas e estoque curto.",
+          "Use Dia anterior e Próximo dia para ver o resultado de qualquer dia.",
         ],
       },
       {
         kind: "note",
-        text: "A simulação usa só dias fechados (até ontem) e começa no 2º dia do mês. A média de 12 meses considera apenas meses completos com vendas registradas. Os números do dia aparecem depois da primeira leitura de encerrante, no fim do turno.",
+        text: "A projeção usa o ritmo dos dias fechados (até ontem) e soma os custos fixos do mês inteiro. Sem taxas e custos fixos cadastrados, o lucro aparece maior do que o real. São valores gerenciais, não lucro contábil.",
       },
+    ],
+  },
+  {
+    id: "despesas",
+    title: "Despesas e taxas",
+    summary: "Cadastre o que entra no cálculo do lucro.",
+    icon: "file-text",
+    roles: ["owner", "manager", "finance_viewer"],
+    blocks: [
+      {
+        kind: "steps",
+        title: "Configuração (uma vez)",
+        items: [
+          "Taxas das maquininhas: informe a taxa de Pix, débito e crédito do seu contrato. Se mudar, informe a nova com a data em que passa a valer; os dias anteriores mantêm a taxa antiga.",
+          "Custos fixos mensais: folha e encargos, aluguel, energia, água, sistemas, contador e impostos mensais. Cada um é dividido pelos dias do mês.",
+        ],
+      },
+      {
+        kind: "list",
+        title: "No dia a dia",
+        items: [
+          "Lance as despesas avulsas com a data em que ocorreram: manutenção, material de limpeza, uniformes, guias de impostos.",
+          "Lançou errado? Use Cancelar lançamento com o motivo. O registro continua no histórico e sai do lucro.",
+          "Um custo fixo parou de existir? Use Encerrar este custo: ele deixa de contar a partir do mês seguinte.",
+        ],
+      },
+      { kind: "note", text: "Impostos entram como despesa lançada por você. O sistema não calcula tributos; confirme os valores com o seu contador." },
     ],
   },
   {
@@ -249,5 +291,6 @@ export function helpSectionForPath(pathname: string): HelpSectionId | null {
   if (pathname.startsWith("/gestao/relatorios")) return "relatorios";
   if (pathname.startsWith("/gestao/equipe")) return "equipe";
   if (pathname.startsWith("/gestao/painel")) return "painel";
+  if (pathname.startsWith("/gestao/despesas")) return "despesas";
   return null;
 }

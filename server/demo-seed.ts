@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { like } from "drizzle-orm";
-import { businessUsers } from "../drizzle/schema";
+import { businessExpenses, businessFixedCosts, businessPaymentFeeRates, businessUsers, EXPENSE_CATEGORIES } from "../drizzle/schema";
 import { DEMO_ACCOUNTS, DEMO_EMAIL_DOMAIN, DEMO_PASSWORD } from "../shared/demo";
 import { hashPassword } from "./auth/security";
 import { getDb } from "./db";
@@ -32,7 +32,7 @@ import {
 const FUEL_DAYS = 365;
 /** Monthly demand profile (January first): weaker February, stronger December. */
 const SEASON = [0.94, 0.88, 0.97, 0.98, 1.0, 0.97, 1.04, 1.02, 0.99, 1.01, 1.03, 1.12];
-const CASH_DAYS = 14;
+const CASH_DAYS = 45;
 const DOMAIN = DEMO_EMAIL_DOMAIN;
 
 /** Deterministic PRNG so every demo database looks the same. */
@@ -215,6 +215,8 @@ export async function seedDemo(log: Log = console.log) {
   // Day by day -------------------------------------------------------------------------------
   let readings = 0;
   let priceChanges = 0;
+  /** Estimated fuel revenue per `date|shift`, so the demo cash register matches the pista. */
+  const shiftRevenue = new Map<string, number>();
   for (let day = 0; day <= FUEL_DAYS; day += 1) {
     const date = shiftDate(firstDay, day);
     const schedule = scheduleFor(date);
@@ -274,6 +276,8 @@ export async function seedDemo(log: Log = console.log) {
           measuredAt: end.toISOString(),
         });
         readings += 1;
+        const key = `${date}|${shift.id}`;
+        shiftRevenue.set(key, (shiftRevenue.get(key) ?? 0) + Number((milli * BigInt(prices[nozzle.productIndex])) / 1000n));
       }
       // Refill a tank when it drops under 40% of its capacity, shortly after the shift.
       for (const [index, tank] of tanks.entries()) {
@@ -287,6 +291,60 @@ export async function seedDemo(log: Log = console.log) {
     }
   }
   log(`${readings} leituras de bico e ${priceChanges} reajustes de preço registrados.`);
+
+  // Operating costs: card fee rates, monthly fixed costs and one-off expenses -----------------
+  const database = await getDb();
+  if (!database) throw new Error("SERVICE_UNAVAILABLE");
+  const scopeIds = { organizationId, locationId, createdBy: people.owner };
+  await database.insert(businessPaymentFeeRates).values([
+    { ...scopeIds, paymentMethod: "pix", basisPoints: 49, effectiveFrom: firstDay },
+    { ...scopeIds, paymentMethod: "debito", basisPoints: 119, effectiveFrom: firstDay },
+    { ...scopeIds, paymentMethod: "credito", basisPoints: 279, effectiveFrom: firstDay },
+    // Renegotiated with the acquirer three months ago.
+    { ...scopeIds, paymentMethod: "credito", basisPoints: 259, effectiveFrom: shiftDate(today, -90) },
+  ]);
+  const startMonth = firstDay.slice(0, 7);
+  const fixed: [(typeof EXPENSE_CATEGORIES)[number], string, number][] = [
+    ["folha", "Salários e encargos da equipe (7 pessoas)", 4_850_000],
+    ["aluguel", "Aluguel do terreno", 1_200_000],
+    ["energia", "Energia elétrica", 620_000],
+    ["agua", "Água e esgoto", 85_000],
+    ["sistemas", "Sistemas, internet e telefone", 160_000],
+    ["outros", "Contabilidade", 220_000],
+    ["impostos", "Impostos e taxas mensais (estimativa DEMO)", 1_350_000],
+    ["manutencao", "Contrato de manutenção das bombas", 180_000],
+  ];
+  await database.insert(businessFixedCosts).values(
+    fixed.map(([category, description, amount]) => ({
+      ...scopeIds,
+      category,
+      description,
+      monthlyAmountCents: BigInt(amount),
+      startMonth,
+    })),
+  );
+  const expenses: { expenseDate: string; category: "outros" | "manutencao"; description: string; amountCents: bigint }[] = [];
+  for (let day = 0; day <= FUEL_DAYS; day += 1) {
+    const date = shiftDate(firstDay, day);
+    if (date > today) break;
+    const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+    if (weekday === 1) {
+      expenses.push({ expenseDate: date, category: "outros", description: "Material de limpeza e copa", amountCents: BigInt(int(150, 280) * 100) });
+    }
+    if (random() < 0.06) {
+      expenses.push({
+        expenseDate: date,
+        category: "manutencao",
+        description: ["Troca de filtro da bomba", "Reparo no compressor de ar", "Manutenção da iluminação da pista", "Conserto de mangueira"][int(0, 3)],
+        amountCents: BigInt(int(300, 2_200) * 100),
+      });
+    }
+    if (date.endsWith("-10") && Number(date.slice(5, 7)) % 3 === 0) {
+      expenses.push({ expenseDate: date, category: "outros", description: "Uniformes e EPI", amountCents: BigInt(int(600, 900) * 100) });
+    }
+  }
+  await database.insert(businessExpenses).values(expenses.map((expense) => ({ ...scopeIds, ...expense })));
+  log(`Custos: 4 taxas de maquininha, ${fixed.length} custos fixos e ${expenses.length} despesas avulsas.`);
 
   // Cash: last CASH_DAYS days, every shift opened, moved and closed ---------------------------
   const cashier = await cashScope(people.cashier);
@@ -317,16 +375,37 @@ export async function seedDemo(log: Log = console.log) {
 
       const movements = await cashMovementService(tick);
       const span = (current ? now.getTime() - 10 * 60_000 : shiftEnd.getTime()) - clock.getTime();
-      const count = current ? int(3, 6) : int(9, 14);
+      // Receipts add up to the fuel revenue of the shift (for the open shift, a share of the
+      // same shift yesterday), split by a typical payment mix.
+      const key = `${date}|${shift.id}`;
+      const elapsed = current ? Math.max(0, (now.getTime() - shiftStart.getTime()) / (shiftEnd.getTime() - shiftStart.getTime())) : 1;
+      const base = shiftRevenue.get(key) ?? (shiftRevenue.get(`${shiftDate(date, -1)}|${shift.id}`) ?? 0) * elapsed;
+      const mix: ["dinheiro" | "pix" | "debito" | "credito", number, number][] = [
+        ["dinheiro", 0.14, 3],
+        ["pix", 0.38, 3],
+        ["debito", 0.24, 2],
+        ["credito", 0.24, 2],
+      ];
+      const receipts: { method: "dinheiro" | "pix" | "debito" | "credito"; amount: number; previous: boolean }[] = [];
+      for (const [method, share, parts] of mix) {
+        const total = Math.round(base * share * between(0.95, 1.05));
+        let left = total;
+        for (let part = 0; part < parts; part += 1) {
+          const amount = part === parts - 1 ? left : Math.round((total / parts) * between(0.8, 1.2));
+          left -= amount;
+          if (amount > 0) receipts.push({ method, amount, previous: false });
+        }
+      }
+      if (random() < 0.15) receipts.push({ method: "pix", amount: int(80, 600) * 100, previous: true });
+      for (let index = receipts.length - 1; index > 0; index -= 1) {
+        const swap = Math.floor(random() * (index + 1));
+        [receipts[index], receipts[swap]] = [receipts[swap], receipts[index]];
+      }
       let nsu = int(100_000, 800_000);
       let cashSoFar = opened.opening.openingFloat;
-      for (let index = 0; index < count; index += 1) {
-        clock = new Date(clock.getTime() + Math.max(60_000, span / (count + 2)));
+      for (const [index, receipt] of receipts.entries()) {
+        clock = new Date(clock.getTime() + Math.max(60_000, span / (receipts.length + 2)));
         if (current && clock.getTime() > now.getTime() - 60_000) break;
-        const roll = random();
-        const method = roll < 0.25 ? "dinheiro" : roll < 0.6 ? "pix" : roll < 0.8 ? "debito" : "credito";
-        const previousAccount = random() < 0.08;
-        const amount = int(40, 320) * 100 + int(0, 99);
         const result = await movements.record(cashier, {
           intentId: randomUUID(),
           expectedRevision: revision,
@@ -335,26 +414,23 @@ export async function seedDemo(log: Log = console.log) {
           operationDate: opened.opening.operationDate,
           shiftId: shift.id,
           type: "recebimento",
-          paymentMethod: method,
-          receiptNature: previousAccount ? "conta-anterior" : "venda",
-          amount,
-          description: previousAccount ? "Quitação de conta de cliente (DEMO)" : "Venda de combustível na pista (DEMO)",
-          reference:
-            method === "dinheiro" && !previousAccount
-              ? ""
-              : previousAccount
-                ? `Nota ${int(1_000, 9_999)}`
-                : `NSU ${nsu++}`,
+          paymentMethod: receipt.method,
+          receiptNature: receipt.previous ? "conta-anterior" : "venda",
+          amount: receipt.amount,
+          description: receipt.previous
+            ? "Quitação de conta de cliente (DEMO)"
+            : `Vendas de combustível · lote ${index + 1} (DEMO)`,
+          reference: receipt.method === "dinheiro" ? "" : receipt.previous ? `Nota ${int(1_000, 9_999)}` : `Lote NSU ${nsu++}`,
           counterparty: "",
         });
         revision = result.revision;
-        if (method === "dinheiro") cashSoFar += amount;
+        if (receipt.method === "dinheiro") cashSoFar += receipt.amount;
         movementsTotal += 1;
-        // Mid-shift withdrawal to the safe once the drawer gets full.
-        if (!current && index === Math.floor(count / 2) && cashSoFar > 60_000) {
-          clock = addMinutes(clock, 3);
-          const withdrawal = Math.min(cashSoFar - 20_000, 50_000);
-          const result = await movements.record(managerCash, {
+        // Withdrawal to the safe whenever the drawer goes over R$ 1.500.
+        if (!current && cashSoFar > 150_000) {
+          clock = addMinutes(clock, 2);
+          const withdrawal = cashSoFar - 30_000;
+          const sangria = await movements.record(managerCash, {
             intentId: randomUUID(),
             expectedRevision: revision,
             expectedActorId: managerCash.actorId,
@@ -369,7 +445,7 @@ export async function seedDemo(log: Log = console.log) {
             reference: "",
             counterparty: "Cofre da gerência",
           });
-          revision = result.revision;
+          revision = sangria.revision;
           cashSoFar -= withdrawal;
           movementsTotal += 1;
         }

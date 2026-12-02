@@ -57,6 +57,13 @@
       "when": 1794604737649,
       "tag": "0007_cash_closing",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "5",
+      "when": 1796218022050,
+      "tag": "0008_operating_costs",
+      "breakpoints": true
     }
   ]
 }

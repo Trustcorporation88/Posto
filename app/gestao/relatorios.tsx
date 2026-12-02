@@ -4,6 +4,7 @@ import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@/server/routers";
 import { Body, Button, C, Card, Chip, F, Label, Notice, SectionTitle } from "@/components/sobra/ui";
 import { GestaoShell, useMe } from "@/components/sobra/gestao/gestao-shell";
+import { FuelMonthly } from "@/components/sobra/gestao/fuel-monthly";
 import { BarChart, Metric, ShareBars } from "@/components/sobra/gestao/dashboard-charts";
 import { formatCents, formatMilliLiters } from "@/lib/business/fuel-domain";
 import { litersToMilli } from "@/lib/business/dashboard";
@@ -71,6 +72,7 @@ export default function Relatorios() {
       ) : (
         <>
           {report.data.fuel ? <FuelReport report={report.data} /> : null}
+          {report.data.fuel ? <FuelMonthly /> : null}
           {report.data.cash ? <CashReport report={report.data} /> : null}
         </>
       )}

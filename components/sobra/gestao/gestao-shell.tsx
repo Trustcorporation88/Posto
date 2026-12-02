@@ -50,6 +50,7 @@ const nav = [
   { path: "/gestao/painel", label: "Painel", icon: "home" },
   { path: "/gestao/caixa", label: "Caixa", icon: "dollar-sign" },
   { path: "/gestao/pista", label: "Combustíveis", icon: "droplet" },
+  { path: "/gestao/despesas", label: "Despesas", icon: "file-text" },
   { path: "/gestao/relatorios", label: "Relatórios", icon: "bar-chart-2" },
   { path: "/gestao/equipe", label: "Equipe", icon: "users" },
   { path: "/gestao/ajuda", label: "Ajuda", icon: "help-circle" },
@@ -122,6 +123,9 @@ export function GestaoShell({
   const profile = session.data as any;
   const visibleNav = nav.filter((item) => {
     if (item.path === "/gestao/ajuda") return true;
+    if (item.path === "/gestao/despesas") {
+      return ["owner", "manager", "finance_viewer"].includes(profile.role);
+    }
     if (item.path === "/gestao/painel" || item.path === "/gestao/relatorios") {
       return ["owner", "manager", "cashier", "attendant", "finance_viewer"].includes(
         profile.role,

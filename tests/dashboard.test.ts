@@ -63,6 +63,8 @@ describe("dashboard aggregation", () => {
       teamMembers: 1,
       pendingInvites: 1,
       cashTurns: 0,
+      feeRates: 2,
+      fixedCosts: 1,
     });
     expect(steps.map((step) => [step.id, step.done])).toEqual([
       ["products", true],
@@ -72,6 +74,8 @@ describe("dashboard aggregation", () => {
       ["baselines", true],
       ["measurements", false],
       ["team", true],
+      ["fees", false],
+      ["fixed", true],
       ["cash", false],
     ]);
     const empty = setupSteps({
@@ -84,6 +88,8 @@ describe("dashboard aggregation", () => {
       teamMembers: 1,
       pendingInvites: 0,
       cashTurns: 0,
+      feeRates: 0,
+      fixedCosts: 0,
     });
     // "0 of 0" must never count as done.
     expect(empty.every((step) => !step.done)).toBe(true);

@@ -1238,3 +1238,103 @@ export const businessCashClosingAudits = mysqlTable(
     }),
   ],
 );
+
+// ---------------------------------------------------------------------------------------------
+// Operating costs for the daily profit (additive, migration 0008).
+// Nothing is deleted: expenses are canceled with a reason, fixed costs get an end month and
+// fee rates keep their history by effective date.
+// ---------------------------------------------------------------------------------------------
+
+export const EXPENSE_CATEGORIES = [
+  "folha",
+  "aluguel",
+  "energia",
+  "agua",
+  "manutencao",
+  "impostos",
+  "sistemas",
+  "outros",
+] as const;
+
+/** One-off expense of a given day (e.g. a repair, cleaning supplies, a tax slip). */
+export const businessExpenses = mysqlTable(
+  "business_expenses",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    organizationId: int("organizationId").notNull(),
+    locationId: int("locationId").notNull(),
+    expenseDate: date("expenseDate", { mode: "string" }).notNull(),
+    category: mysqlEnum("category", EXPENSE_CATEGORIES).notNull(),
+    description: varchar("description", { length: 200 }).notNull(),
+    amountCents: bigint("amountCents", { mode: "bigint" }).notNull(),
+    createdBy: int("createdBy").notNull(),
+    createdAt: timestamp("createdAt", { fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
+    canceledAt: timestamp("canceledAt", { fsp: 3 }),
+    canceledBy: int("canceledBy"),
+    cancelReason: varchar("cancelReason", { length: 200 }),
+  },
+  (t) => [
+    index("expense_scope_date_idx").on(t.organizationId, t.locationId, t.expenseDate),
+    foreignKey({
+      name: "expense_location_fk",
+      columns: [t.organizationId, t.locationId],
+      foreignColumns: [businessLocations.organizationId, businessLocations.id],
+    }),
+    foreignKey({ name: "expense_author_fk", columns: [t.createdBy], foreignColumns: [businessUsers.id] }),
+    foreignKey({ name: "expense_canceler_fk", columns: [t.canceledBy], foreignColumns: [businessUsers.id] }),
+  ],
+);
+
+/** Monthly fixed cost spread evenly over the days of each month it is active. */
+export const businessFixedCosts = mysqlTable(
+  "business_fixed_costs",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    organizationId: int("organizationId").notNull(),
+    locationId: int("locationId").notNull(),
+    category: mysqlEnum("category", EXPENSE_CATEGORIES).notNull(),
+    description: varchar("description", { length: 200 }).notNull(),
+    monthlyAmountCents: bigint("monthlyAmountCents", { mode: "bigint" }).notNull(),
+    /** First month (YYYY-MM) the cost counts. */
+    startMonth: varchar("startMonth", { length: 7 }).notNull(),
+    /** Last month (YYYY-MM) the cost counts; null while it is still active. */
+    endMonth: varchar("endMonth", { length: 7 }),
+    createdBy: int("createdBy").notNull(),
+    createdAt: timestamp("createdAt", { fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
+    endedBy: int("endedBy"),
+  },
+  (t) => [
+    index("fixed_cost_scope_idx").on(t.organizationId, t.locationId, t.startMonth),
+    foreignKey({
+      name: "fixed_cost_location_fk",
+      columns: [t.organizationId, t.locationId],
+      foreignColumns: [businessLocations.organizationId, businessLocations.id],
+    }),
+    foreignKey({ name: "fixed_cost_author_fk", columns: [t.createdBy], foreignColumns: [businessUsers.id] }),
+    foreignKey({ name: "fixed_cost_ender_fk", columns: [t.endedBy], foreignColumns: [businessUsers.id] }),
+  ],
+);
+
+/** Card/Pix fee rate per payment method, in basis points (1,99% = 199), by effective date. */
+export const businessPaymentFeeRates = mysqlTable(
+  "business_payment_fee_rates",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    organizationId: int("organizationId").notNull(),
+    locationId: int("locationId").notNull(),
+    paymentMethod: mysqlEnum("paymentMethod", ["pix", "debito", "credito"]).notNull(),
+    basisPoints: int("basisPoints").notNull(),
+    effectiveFrom: date("effectiveFrom", { mode: "string" }).notNull(),
+    createdBy: int("createdBy").notNull(),
+    createdAt: timestamp("createdAt", { fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
+  },
+  (t) => [
+    index("fee_rate_scope_idx").on(t.organizationId, t.locationId, t.paymentMethod, t.effectiveFrom),
+    foreignKey({
+      name: "fee_rate_location_fk",
+      columns: [t.organizationId, t.locationId],
+      foreignColumns: [businessLocations.organizationId, businessLocations.id],
+    }),
+    foreignKey({ name: "fee_rate_author_fk", columns: [t.createdBy], foreignColumns: [businessUsers.id] }),
+  ],
+);
