@@ -14,6 +14,7 @@ describe("DRE chart of accounts", () => {
   it("classifies lines like the DRE", () => {
     expect(costKind("receita.lubrificantes")).toBe("receita");
     expect(costKind("financ.bb")).toBe("financiamento");
+    expect(costKind("financ.juros")).toBe("financiamento");
     expect(costKind("banco.juros_bb")).toBe("despesa");
     expect(costLabel("diversos.energia")).toBe("Energia (CPFL)");
     expect(isCostCategory("folha")).toBe(false);
