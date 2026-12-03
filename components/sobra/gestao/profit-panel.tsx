@@ -25,6 +25,7 @@ const shiftDate = (date: string, days: number) => {
 };
 const wholeLiters = (value: string | null) =>
   value === null ? "—" : `${formatMilliLiters(((litersToMilli(value) + 500n) / 1000n) * 1000n)} L`;
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const cents = (value: bigint | null) => (value === null ? "Indisponível" : formatCents(value));
 const perLiter = (value: bigint | null) => (value === null ? "—" : `${formatCents(value)}/L`);
 const toBig = (value: number | bigint | null) => (value === null ? null : BigInt(value));
@@ -67,7 +68,7 @@ function DayPicker({ data, onChange }: { data: Summary; onChange: (date: string 
         Dia anterior
       </Button>
       <View style={{ flexGrow: 1, alignItems: "center" }}>
-        <Text style={{ color: C.ink, fontFamily: F.heading, fontSize: 17, textTransform: "capitalize" }}>{longDate(data.date)}</Text>
+        <Text style={{ color: C.ink, fontFamily: F.heading, fontSize: 17 }}>{capitalize(longDate(data.date))}</Text>
         {data.isToday ? <Body size={11}>Dia em andamento: valores parciais até a última leitura</Body> : null}
       </View>
       {data.isToday ? null : (
@@ -232,7 +233,7 @@ function MonthCard({ data }: { data: Summary }) {
       />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
         <Metric
-          label={month.closed ? "Lucro do mês" : "Lucro acumulado"}
+          label={month.closed ? "Lucro do mês" : "Lucro até ontem"}
           value={cents(t.profitCents)}
           tone={t.profitCents !== null && t.profitCents < 0n ? "warning" : "good"}
           detail={`Faturamento ${formatCents(t.revenueCents)}`}
@@ -245,7 +246,7 @@ function MonthCard({ data }: { data: Summary }) {
             detail="Ritmo dos dias fechados, custos fixos inteiros"
           />
         )}
-        <Metric label={month.closed ? "Volume do mês" : "Volume acumulado"} value={wholeLiters(t.liters)} detail={`Média ${wholeLiters(month.averageLitersPerDay)}/dia`} />
+        <Metric label={month.closed ? "Volume do mês" : "Volume até ontem"} value={wholeLiters(t.liters)} detail={`Média ${wholeLiters(month.averageLitersPerDay)}/dia`} />
         {month.closed ? null : (
           <Metric
             label="Volume estimado do mês"
@@ -276,11 +277,12 @@ function Charts({ data }: { data: Summary }) {
           points={days.map((day) => ({
             key: day.date,
             label: day.date.slice(8, 10),
-            value: day.profitCents === null ? null : Number(day.profitCents),
-            display: day.profitCents === null ? "indisponível" : formatCents(day.profitCents),
+            // Today is in progress: leave it out instead of showing a misleading loss.
+            value: day.date === data.today || day.profitCents === null ? null : Number(day.profitCents),
+            display: day.date === data.today ? "dia em andamento" : day.profitCents === null ? "indisponível" : formatCents(day.profitCents),
           }))}
         />
-        <Body size={11}>Barras verdes: lucro. Laranja: prejuízo. A última barra é o dia em andamento.</Body>
+        <Body size={11}>Barras verdes: lucro. Laranja: prejuízo. O dia de hoje entra depois de encerrado.</Body>
       </Card>
       <Card style={{ gap: 12 }}>
         <Label>VOLUME DIÁRIO POR COMBUSTÍVEL</Label>

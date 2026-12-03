@@ -263,8 +263,10 @@ export function profitSummary(input: {
       profitCents: gross === null ? null : gross - totals.feesCents - totals.expensesCents - totals.fixedCents,
     };
   };
-  const monthTotals = sum(days);
   const completed = sum(days.slice(0, completedDays));
+  // In the current month only closed days count: today is still in progress (its fixed share
+  // is already charged while the sales arrive at each shift end).
+  const monthTotals = isCurrentMonth ? completed : sum(days);
 
   let projectedLiters: string | null = null;
   let projectedRevenueCents: bigint | null = null;

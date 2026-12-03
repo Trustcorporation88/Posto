@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { Body, Button, C, Card, Chip, F, Field, Label, Notice, SectionTitle } from "@/components/sobra/ui";
 import { GestaoShell, useBusinessCsrf, useMe } from "@/components/sobra/gestao/gestao-shell";
 import { formatCents } from "@/lib/business/fuel-domain";
@@ -236,11 +236,15 @@ function FixedCosts({ data, canEdit, onSaved }: { data: Overview; canEdit: boole
                     onConfirm={() => end.mutate({ id: cost.id, endMonth: data.month })}
                   />
                 ) : (
-                  <View style={{ flexDirection: "row" }}>
-                    <Button compact variant="ghost" onPress={() => { setError(""); setEnding(cost.id); }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => { setError(""); setEnding(cost.id); }}
+                    style={{ alignSelf: "flex-start" }}
+                  >
+                    <Text style={{ color: C.muted, fontFamily: F.medium, fontSize: 12, textDecorationLine: "underline" }}>
                       Encerrar este custo
-                    </Button>
-                  </View>
+                    </Text>
+                  </Pressable>
                 )
               ) : null}
             </View>
@@ -327,8 +331,8 @@ function MonthExpenses({
         <Button compact variant="secondary" icon="chevron-left" onPress={() => setMonth(shiftMonth(month, -1))}>
           Mês anterior
         </Button>
-        <Text style={{ flex: 1, textAlign: "center", color: C.ink, fontFamily: F.heading, fontSize: 16, textTransform: "capitalize" }}>
-          {monthLabel(month)}
+        <Text style={{ flex: 1, textAlign: "center", color: C.ink, fontFamily: F.heading, fontSize: 16 }}>
+          {monthLabel(month).charAt(0).toUpperCase() + monthLabel(month).slice(1)}
         </Text>
         <Button compact variant="secondary" disabled={month >= thisMonth} onPress={() => setMonth(shiftMonth(month, 1))}>
           Próximo mês
