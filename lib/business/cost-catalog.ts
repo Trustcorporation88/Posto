@@ -142,6 +142,7 @@ export const COST_GROUPS: CostGroup[] = [
       { key: "financ.sicredi", label: "Empréstimos Sicredi" },
       { key: "financ.itau", label: "Empréstimos Itaú" },
       { key: "financ.cef", label: "Empréstimos CEF" },
+      { key: "financ.juros", label: "Juros de empréstimos" },
     ],
   },
 ];
