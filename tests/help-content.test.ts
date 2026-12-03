@@ -26,6 +26,7 @@ describe("in-app help", () => {
     expect(helpSectionForPath("/gestao/relatorios")).toBe("relatorios");
     expect(helpSectionForPath("/gestao/equipe")).toBe("equipe");
     expect(helpSectionForPath("/gestao/painel")).toBe("painel");
+    expect(helpSectionForPath("/gestao/resumo")).toBe("resumo");
     expect(helpSectionForPath("/gestao/ajuda")).toBeNull();
   });
 });

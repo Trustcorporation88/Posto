@@ -48,6 +48,7 @@ export function useBusinessCsrf(enabled = true) {
 
 const nav = [
   { path: "/gestao/painel", label: "Painel", icon: "home" },
+  { path: "/gestao/resumo", label: "Resumo", icon: "clipboard" },
   { path: "/gestao/caixa", label: "Caixa", icon: "dollar-sign" },
   { path: "/gestao/pista", label: "Combustíveis", icon: "droplet" },
   { path: "/gestao/despesas", label: "Despesas", icon: "file-text" },
@@ -123,7 +124,7 @@ export function GestaoShell({
   const profile = session.data as any;
   const visibleNav = nav.filter((item) => {
     if (item.path === "/gestao/ajuda") return true;
-    if (item.path === "/gestao/despesas") {
+    if (item.path === "/gestao/despesas" || item.path === "/gestao/resumo") {
       return ["owner", "manager", "finance_viewer"].includes(profile.role);
     }
     if (item.path === "/gestao/painel" || item.path === "/gestao/relatorios") {
