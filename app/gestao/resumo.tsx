@@ -292,7 +292,7 @@ function Row({ label, value, minus, strong, indent, detail }: { label: string; v
         borderTopColor: C.line,
       }}
     >
-      <View style={{ flexShrink: 1, gap: 1 }}>
+      <View style={{ flex: 1, gap: 1 }}>
         <Text style={{ color: indent ? C.muted : C.ink, fontFamily: strong ? F.bold : indent ? F.regular : F.medium, fontSize: strong ? 15 : indent ? 12 : 14 }}>
           {minus && !indent ? "− " : ""}
           {label}
@@ -301,6 +301,7 @@ function Row({ label, value, minus, strong, indent, detail }: { label: string; v
       </View>
       <Text
         style={{
+          flexShrink: 0,
           color: indent ? C.muted : minus ? C.orange : C.ink,
           fontFamily: strong ? F.bold : indent ? F.regular : F.medium,
           fontSize: strong ? 15 : indent ? 12 : 14,
