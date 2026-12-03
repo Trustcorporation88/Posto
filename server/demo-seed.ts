@@ -340,17 +340,20 @@ export async function seedDemo(log: Log = console.log) {
   /** Mirror of each product's moving average cost, checked against every service result. */
   const ledgers: MovingAverageState[] = products.map(() => ({ quantityMilliLiters: "0", inventoryValueCents: "0", costKnown: true }));
   async function receive(tankIndex: number, quantity: number, when: Date, cost = Math.round(costs[tankIndex] * between(0.98, 1.02))) {
+    await receiveMilli(tankIndex, BigInt(quantity) * 1000n, when, cost);
+  }
+  async function receiveMilli(tankIndex: number, quantity: bigint, when: Date, cost: number) {
     const result = await createFuelReceipt(manager, {
       productId: productIds[tankIndex],
       tankId: tanks[tankIndex].id,
       supplier: suppliers[tankIndex % 2],
       documentReference: `NF ${documentNumber++}`,
-      quantityLiters: `${quantity}.000`,
+      quantityLiters: toLiters(quantity),
       unitCostPerLiter: money(cost),
       receivedAt: when.toISOString(),
     });
-    tanks[tankIndex].theoretical += BigInt(quantity) * 1000n;
-    ledgers[tankIndex] = applyMovingAverageDelta(ledgers[tankIndex], BigInt(quantity) * 1000n, result.totalCostCents).state;
+    tanks[tankIndex].theoretical += quantity;
+    ledgers[tankIndex] = applyMovingAverageDelta(ledgers[tankIndex], quantity, result.totalCostCents).state;
   }
   /** Unit cost of a delivery that brings the average to what the rest of the closed month needs. */
   function steerCost(index: number, plan: ClosedPlan, liters: number) {
@@ -370,13 +373,12 @@ export async function seedDemo(log: Log = console.log) {
     const ledger = ledgers[index];
     const room = Number((BigInt(products[index].capacity) * 1000n - BigInt(ledger.quantityMilliLiters)) / 1000n) - 500;
     const top = Math.min(room, products[index].load);
-    if (top < 1_000) {
+    if (top < 500) {
       log(`  Aviso: tanque de ${products[index].code} cheio demais para a entrega de fechamento.`);
       return;
     }
     const guess = steerCost(index, plan, top) ?? Math.round(plan.costPerLiter);
-    const costOf = (liters: number, unit: number) => {
-      const milli = BigInt(liters) * 1000n;
+    const costOf = (milli: bigint, unit: number) => {
       let state = applyMovingAverageDelta(ledger, milli, BigInt(litersAtPriceToCents(milli, unit))).state;
       let total = 0n;
       for (const sold of finals) {
@@ -386,19 +388,44 @@ export async function seedDemo(log: Log = console.log) {
       }
       return total;
     };
-    let best = { liters: top, unit: guess, gap: -1n };
-    search: for (let step = 0; step <= 60; step += 1) {
-      for (const unit of step === 0 ? [guess] : [guess + step, guess - step]) {
-        if (unit <= 0) continue;
-        for (let liters = top; liters >= 1_000; liters -= 1) {
-          const diff = costOf(liters, unit) - need;
-          const gap = diff < 0n ? -diff : diff;
-          if (best.gap < 0n || gap < best.gap) best = { liters, unit, gap };
-          if (gap === 0n) break search;
+    let best = { milli: BigInt(top) * 1000n, unit: guess, gap: -1n };
+    const probe = (milli: bigint, unit: number) => {
+      const diff = costOf(milli, unit) - need;
+      const gap = diff < 0n ? -diff : diff;
+      if (best.gap < 0n || gap < best.gap) best = { milli, unit, gap };
+      return diff;
+    };
+    // For a unit cost, the final cost moves monotonically with the delivered volume (the average
+    // walks toward that unit cost), so bisect to the crossing and scan around it. Whole liters
+    // first, as on a normal invoice; milliliters only when no whole-liter delivery is exact.
+    for (const grain of [1000n, 1n]) {
+      const smallest = 500_000n / grain;
+      const largest = (BigInt(top) * 1000n) / grain;
+      const span = grain === 1000n ? 60n : 3_000n;
+      search: for (let step = 0; step <= 400; step += 1) {
+        for (const unit of step === 0 ? [guess] : [guess + step, guess - step]) {
+          if (unit <= 0) continue;
+          let low = smallest;
+          let high = largest;
+          const atLow = probe(low * grain, unit);
+          const atHigh = probe(high * grain, unit);
+          if (best.gap === 0n) break search;
+          if (atLow !== 0n && atHigh !== 0n && atLow < 0n === atHigh < 0n) continue;
+          while (high - low > 1n) {
+            const middle = (low + high) / 2n;
+            if (probe(middle * grain, unit) < 0n === atLow < 0n) low = middle;
+            else high = middle;
+          }
+          for (let x = low - span < smallest ? smallest : low - span; x <= low + span && x <= largest; x += 1n) {
+            probe(x * grain, unit);
+            if (best.gap === 0n) break search;
+          }
         }
       }
+      if (best.gap === 0n) break;
     }
-    await receive(index, best.liters, when, best.unit);
+    if (best.gap !== 0n) log(`  Aviso: custo de ${products[index].code} fecha com diferença de ${best.gap} centavos.`);
+    await receiveMilli(index, best.milli, when, best.unit);
   }
   for (const [index, product] of products.entries()) {
     await receive(index, product.start, addMinutes(start, 5 + index));
