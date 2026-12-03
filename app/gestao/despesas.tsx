@@ -225,10 +225,17 @@ function FixedCosts({ data, canEdit, onSaved }: { data: Overview; canEdit: boole
   const add = trpc.costs.addFixedCost.useMutation({ onSuccess: () => { reset(); onSaved(); }, onError: (e) => setError(e.message) });
   const end = trpc.costs.endFixedCost.useMutation({ onSuccess: () => { setEnding(null); onSaved(); }, onError: (e) => setError(e.message) });
   const active = data.fixedCosts.filter((cost) => cost.activeInMonth);
-  const total = active.reduce((sum, cost) => sum + BigInt(cost.monthlyAmountCents), 0n);
+  // Revenue lines are entered here too, so they are totalled apart from the costs.
+  const sumOf = (revenue: boolean) =>
+    active
+      .filter((cost) => (costKind(cost.category) === "receita") === revenue)
+      .reduce((sum, cost) => sum + BigInt(cost.monthlyAmountCents), 0n);
+  const costTotal = sumOf(false);
+  const revenueTotal = sumOf(true);
+  const eyebrow = `${formatCents(costTotal)} DE CUSTOS${revenueTotal > 0n ? ` E ${formatCents(revenueTotal)} DE RECEITAS` : ""} EM ${monthLabel(data.month).toUpperCase()} · REPARTIDOS POR DIA`;
   return (
     <View style={{ gap: 12 }}>
-      <SectionTitle title="Lançamentos mensais fixos" eyebrow={`${formatCents(total)} EM ${monthLabel(data.month).toUpperCase()} · REPARTIDOS POR DIA`} />
+      <SectionTitle title="Lançamentos mensais fixos" eyebrow={eyebrow} />
       <Card style={{ gap: 10 }}>
         {data.fixedCosts.length === 0 ? (
           <Body>Nenhum lançamento fixo. Cadastre as linhas que se repetem todo mês no seu DRE: salários, GPS, FGTS, CPFL, Ipiranga Imobiliária, parcelas de empréstimos.</Body>
