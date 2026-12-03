@@ -339,10 +339,8 @@ export async function seedDemo(log: Log = console.log) {
   let documentNumber = 48_210;
   /** Mirror of each product's moving average cost, checked against every service result. */
   const ledgers: MovingAverageState[] = products.map(() => ({ quantityMilliLiters: "0", inventoryValueCents: "0", costKnown: true }));
-  async function receive(tankIndex: number, quantity: number, when: Date, cost = Math.round(costs[tankIndex] * between(0.98, 1.02))) {
-    await receiveMilli(tankIndex, BigInt(quantity) * 1000n, when, cost);
-  }
-  async function receiveMilli(tankIndex: number, quantity: bigint, when: Date, cost: number) {
+  async function receive(tankIndex: number, liters: number, when: Date, cost = Math.round(costs[tankIndex] * between(0.98, 1.02))) {
+    const quantity = BigInt(liters) * 1000n;
     const result = await createFuelReceipt(manager, {
       productId: productIds[tankIndex],
       tankId: tanks[tankIndex].id,
@@ -365,67 +363,67 @@ export async function seedDemo(log: Log = console.log) {
     const unit = Math.round((perMilli * (stock + liters * 1000) - value) / liters);
     return Math.min(Math.round(plan.costPerLiter * 1.15), Math.max(Math.round(plan.costPerLiter * 0.85), unit));
   }
-  /** Last delivery of the closed month: quantity and unit cost that make the final shift exact. */
+  /**
+   * Last delivery of the closed month, before its final shift. For each volume it finds the
+   * inventory value whose final issues cost exactly what the month still needs, then writes that
+   * value as one or two whole-liter invoices a few cents apart.
+   */
   async function closeCost(index: number, plan: ClosedPlan, when: Date) {
     const lastSlot = closedSlots[closedSlots.length - 1];
     const finals = nozzles.flatMap((nozzle, n) => (nozzle.productIndex === index ? [closedMilli.get(`${lastSlot}|${n}`) ?? 0n] : [])).filter((milli) => milli > 0n);
+    const sold = finals.reduce((sum, milli) => sum + milli, 0n);
     const need = plan.cost - plan.costSoFar;
     const ledger = ledgers[index];
-    const room = Number((BigInt(products[index].capacity) * 1000n - BigInt(ledger.quantityMilliLiters)) / 1000n) - 500;
+    const stock = BigInt(ledger.quantityMilliLiters);
+    const value = BigInt(ledger.inventoryValueCents ?? "0");
+    const room = Number((BigInt(products[index].capacity) * 1000n - stock) / 1000n) - 500;
     const top = Math.min(room, products[index].load);
-    if (top < 500) {
-      log(`  Aviso: tanque de ${products[index].code} cheio demais para a entrega de fechamento.`);
-      return;
-    }
-    const guess = steerCost(index, plan, top) ?? Math.round(plan.costPerLiter);
-    const costOf = (milli: bigint, unit: number) => {
-      let state = applyMovingAverageDelta(ledger, milli, BigInt(litersAtPriceToCents(milli, unit))).state;
+    const issuedFor = (quantity: bigint, worth: bigint) => {
+      let state: MovingAverageState = { quantityMilliLiters: quantity.toString(), inventoryValueCents: worth.toString(), costKnown: true };
       let total = 0n;
-      for (const sold of finals) {
-        const issued = applyMovingAverageDelta(state, -sold, null);
+      for (const milli of finals) {
+        const issued = applyMovingAverageDelta(state, -milli, null);
         total += issued.issueCostCents ?? 0n;
         state = issued.state;
       }
       return total;
     };
-    let best = { milli: BigInt(top) * 1000n, unit: guess, gap: -1n };
-    const probe = (milli: bigint, unit: number) => {
-      const diff = costOf(milli, unit) - need;
-      const gap = diff < 0n ? -diff : diff;
-      if (best.gap < 0n || gap < best.gap) best = { milli, unit, gap };
-      return diff;
-    };
-    // For a unit cost, the final cost moves monotonically with the delivered volume (the average
-    // walks toward that unit cost), so bisect to the crossing and scan around it. Whole liters
-    // first, as on a normal invoice; milliliters only when no whole-liter delivery is exact.
-    for (const grain of [1000n, 1n]) {
-      const smallest = 500_000n / grain;
-      const largest = (BigInt(top) * 1000n) / grain;
-      const span = grain === 1000n ? 60n : 3_000n;
-      search: for (let step = 0; step <= 400; step += 1) {
-        for (const unit of step === 0 ? [guess] : [guess + step, guess - step]) {
-          if (unit <= 0) continue;
-          let low = smallest;
-          let high = largest;
-          const atLow = probe(low * grain, unit);
-          const atHigh = probe(high * grain, unit);
-          if (best.gap === 0n) break search;
-          if (atLow !== 0n && atHigh !== 0n && atLow < 0n === atHigh < 0n) continue;
-          while (high - low > 1n) {
-            const middle = (low + high) / 2n;
-            if (probe(middle * grain, unit) < 0n === atLow < 0n) low = middle;
-            else high = middle;
-          }
-          for (let x = low - span < smallest ? smallest : low - span; x <= low + span && x <= largest; x += 1n) {
-            probe(x * grain, unit);
-            if (best.gap === 0n) break search;
-          }
+    const lowest = BigInt(Math.round(plan.costPerLiter * 0.85));
+    const highest = BigInt(Math.round(plan.costPerLiter * 1.15));
+    for (let liters = top; liters >= 1_000 && sold > 0n; liters -= 1) {
+      const volume = BigInt(liters);
+      const quantity = stock + volume * 1000n;
+      const center = (need * quantity) / sold;
+      let low = center - 100_000n;
+      let high = center + 100_000n;
+      if (low < 0n || issuedFor(quantity, low) >= need || issuedFor(quantity, high) < need) continue;
+      while (high - low > 1n) {
+        const middle = (low + high) / 2n;
+        if (issuedFor(quantity, middle) < need) low = middle;
+        else high = middle;
+      }
+      if (issuedFor(quantity, high) !== need) continue;
+      const extra = high - value;
+      if (extra <= 0n) continue;
+      const unit = extra / volume;
+      const rest = extra % volume;
+      // (volume − b) liters at base and b liters at base + d add up to exactly `extra`.
+      for (const d of [1n, 2n, 3n]) {
+        for (let k = 0n; k < d; k += 1n) {
+          const share = k * volume + rest;
+          if (share % d !== 0n) continue;
+          const b = share / d;
+          const base = unit - k;
+          if (base < lowest || base + d > highest) continue;
+          if (b !== 0n && (b < 500n || volume - b < 500n)) continue;
+          await receive(index, Number(volume - b), when, Number(base));
+          if (b > 0n) await receive(index, Number(b), addMinutes(when, 1), Number(base + d));
+          return;
         }
       }
-      if (best.gap === 0n) break;
     }
-    if (best.gap !== 0n) log(`  Aviso: custo de ${products[index].code} fecha com diferença de ${best.gap} centavos.`);
-    await receiveMilli(index, best.milli, when, best.unit);
+    log(`  Aviso: não foi possível fechar o custo exato de ${products[index].code}; entrega comum.`);
+    if (top > 1_000) await receive(index, top, when);
   }
   for (const [index, product] of products.entries()) {
     await receive(index, product.start, addMinutes(start, 5 + index));
