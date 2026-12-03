@@ -64,6 +64,13 @@
       "when": 1796218022050,
       "tag": "0008_operating_costs",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "5",
+      "when": 1796315415556,
+      "tag": "0009_cost_catalog",
+      "breakpoints": true
     }
   ]
 }

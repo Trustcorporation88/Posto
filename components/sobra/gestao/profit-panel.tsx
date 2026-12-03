@@ -7,7 +7,8 @@ import { Body, Button, C, Card, F, Icon, Label, Notice, SectionTitle } from "@/c
 import { LineChart, Metric, SERIES_COLORS, ShareBars, SignedBarChart, StackedBarChart } from "@/components/sobra/gestao/dashboard-charts";
 import { formatCents, formatMilliLiters } from "@/lib/business/fuel-domain";
 import { litersToMilli } from "@/lib/business/dashboard";
-import { COST_CATEGORY_LABELS, FEE_METHOD_LABELS, formatBasisPoints } from "@/lib/business/cost-labels";
+import { FEE_METHOD_LABELS, formatBasisPoints } from "@/lib/business/cost-labels";
+import { costGroupOf, costKind } from "@/lib/business/cost-catalog";
 import { trpc } from "@/lib/trpc";
 
 type Summary = inferRouterOutputs<AppRouter>["profit"]["summary"];
@@ -124,7 +125,7 @@ function DayResultCard({ data }: { data: Summary }) {
     <Card style={{ gap: 14, borderWidth: 2, borderColor: negative ? C.orange : C.lime }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 12 }}>
         <View style={{ gap: 4 }}>
-          <Label>{data.isToday ? "LUCRO DO DIA ATÉ AGORA" : "LUCRO DO DIA"}</Label>
+          <Label>{data.isToday ? "LUCRO OPERACIONAL ATÉ AGORA" : "LUCRO OPERACIONAL DO DIA"}</Label>
           <Text style={{ color: negative ? C.orange : C.green, fontFamily: F.heading, fontSize: 38, letterSpacing: -1 }}>
             {cents(profit)}
           </Text>
@@ -132,6 +133,11 @@ function DayResultCard({ data }: { data: Summary }) {
             {wholeLiters(day.liters)} vendidos
             {profitPerLiter !== null ? ` · ${formatCents(profitPerLiter)} de lucro por litro` : ""}
           </Body>
+          {day.financingCents > 0n ? (
+            <Text style={{ color: day.resultCents !== null && day.resultCents < 0n ? C.orange : C.ink, fontFamily: F.bold, fontSize: 14 }}>
+              Resultado após empréstimos: {cents(day.resultCents)}
+            </Text>
+          ) : null}
         </View>
         {day.readingCount === 0 ? (
           <Notice warning>Nenhuma leitura de encerrante neste dia. O resultado aparece após o fechamento do turno.</Notice>
@@ -141,10 +147,15 @@ function DayResultCard({ data }: { data: Summary }) {
         <Row label="Venda de combustível" value={formatCents(day.revenueCents)} detail="Litros dos encerrantes × preço vigente" />
         <Row label="Custo do combustível vendido" value={day.costKnown ? formatCents(day.fuelCostCents) : "Indisponível"} minus detail="Custo médio de compra" />
         <Row label="Margem bruta" value={cents(day.grossMarginCents)} strong />
+        {day.otherRevenueCents > 0n ? (
+          <Row label="+ Outras receitas" value={formatCents(day.otherRevenueCents)} detail="Lubrificantes e demais receitas lançadas" />
+        ) : null}
         <Row label="Taxas de Pix e cartão" value={formatCents(day.feesCents)} minus detail={feeDetail || "Sobre os recebimentos eletrônicos do caixa"} />
-        <Row label="Despesas do dia" value={formatCents(day.expensesCents)} minus detail="Lançadas em Despesas" />
-        <Row label="Custos fixos (parcela do dia)" value={formatCents(day.fixedCents)} minus detail={`${formatCents(data.month.fixedMonthCents)} no mês ÷ ${data.month.daysInMonth} dias`} />
-        <Row label="Lucro do dia" value={cents(profit)} strong />
+        <Row label="Despesas avulsas do dia" value={formatCents(day.expensesCents)} minus detail="Férias, impostos trimestrais, manutenções…" />
+        <Row label="Despesas fixas (parcela do dia)" value={formatCents(day.fixedCents)} minus detail={`${formatCents(data.month.fixedMonthCents)} no mês ÷ ${data.month.daysInMonth} dias`} />
+        <Row label="Lucro operacional" value={cents(profit)} strong />
+        <Row label="Empréstimos e financiamentos" value={formatCents(day.financingCents)} minus detail={`${formatCents(data.month.fixedFinancingMonthCents)} de parcelas fixas no mês`} />
+        <Row label="Resultado do dia" value={cents(day.resultCents)} strong />
       </View>
     </Card>
   );
@@ -233,17 +244,25 @@ function MonthCard({ data }: { data: Summary }) {
       />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
         <Metric
-          label={month.closed ? "Lucro do mês" : "Lucro até ontem"}
+          label={month.closed ? "Lucro operacional do mês" : "Lucro operacional até ontem"}
           value={cents(t.profitCents)}
           tone={t.profitCents !== null && t.profitCents < 0n ? "warning" : "good"}
-          detail={`Faturamento ${formatCents(t.revenueCents)}`}
+          detail={`Faturamento ${formatCents(t.revenueCents)} · resultado após empréstimos ${cents(t.resultCents)}`}
         />
         {month.closed ? null : (
           <Metric
-            label="Lucro projetado do mês"
+            label="Lucro operacional projetado"
             value={cents(month.projectedProfitCents)}
             tone={month.projectedProfitCents !== null && month.projectedProfitCents < 0n ? "warning" : "good"}
-            detail="Ritmo dos dias fechados, custos fixos inteiros"
+            detail="Ritmo dos dias fechados, despesas fixas inteiras"
+          />
+        )}
+        {month.closed ? null : (
+          <Metric
+            label="Resultado projetado (DRE)"
+            value={cents(month.projectedResultCents)}
+            tone={month.projectedResultCents !== null && month.projectedResultCents < 0n ? "warning" : "good"}
+            detail="Depois das parcelas de empréstimos e financiamentos"
           />
         )}
         <Metric label={month.closed ? "Volume do mês" : "Volume até ontem"} value={wholeLiters(t.liters)} detail={`Média ${wholeLiters(month.averageLitersPerDay)}/dia`} />
@@ -257,8 +276,15 @@ function MonthCard({ data }: { data: Summary }) {
         <Metric
           label="Ponto de equilíbrio"
           value={breakEven ? `${wholeLiters(breakEven)}/dia` : "—"}
-          detail={breakEven ? "Volume que paga os custos fixos" : "Cadastre os custos fixos"}
+          detail={breakEven ? "Volume que paga as despesas fixas" : "Cadastre as despesas fixas"}
         />
+        {month.breakEvenWithFinancingLitersPerDay ? (
+          <Metric
+            label="Equilíbrio com empréstimos"
+            value={`${wholeLiters(month.breakEvenWithFinancingLitersPerDay)}/dia`}
+            detail="Volume que paga também as parcelas"
+          />
+        ) : null}
       </View>
     </View>
   );
@@ -272,7 +298,7 @@ function Charts({ data }: { data: Summary }) {
   return (
     <View style={{ gap: 12 }}>
       <Card style={{ gap: 12 }}>
-        <Label>{`LUCRO POR DIA · ${monthName(data.month.month).toUpperCase()}`}</Label>
+        <Label>{`LUCRO OPERACIONAL POR DIA · ${monthName(data.month.month).toUpperCase()}`}</Label>
         <SignedBarChart
           points={days.map((day) => ({
             key: day.date,
@@ -318,8 +344,16 @@ function Charts({ data }: { data: Summary }) {
 
 function CostsOfMonth({ data }: { data: Summary }) {
   const router = useRouter();
-  const rows = Object.entries(data.month.expensesByCategory)
-    .map(([category, value]) => ({ key: category, label: COST_CATEGORY_LABELS[category] ?? category, value: Number(value), display: formatCents(value) }))
+  const grouped = new Map<string, { label: string; value: bigint }>();
+  for (const [category, value] of Object.entries(data.month.expensesByCategory)) {
+    if (costKind(category) === "receita") continue;
+    const group = costGroupOf(category);
+    const current = grouped.get(group.id) ?? { label: group.label, value: 0n };
+    current.value += BigInt(value);
+    grouped.set(group.id, current);
+  }
+  const rows = [...grouped.entries()]
+    .map(([key, group]) => ({ key, label: group.label, value: Number(group.value), display: formatCents(group.value) }))
     .concat(
       data.month.totals.feesCents > 0n
         ? [{ key: "taxas", label: "Taxas de Pix e cartão (até hoje)", value: Number(data.month.totals.feesCents), display: formatCents(data.month.totals.feesCents) }]

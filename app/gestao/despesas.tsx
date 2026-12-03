@@ -3,12 +3,13 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { Body, Button, C, Card, Chip, F, Field, Label, Notice, SectionTitle } from "@/components/sobra/ui";
 import { GestaoShell, useBusinessCsrf, useMe } from "@/components/sobra/gestao/gestao-shell";
 import { formatCents } from "@/lib/business/fuel-domain";
-import { COST_CATEGORIES, COST_CATEGORY_LABELS, FEE_METHOD_LABELS, formatBasisPoints } from "@/lib/business/cost-labels";
+import { FEE_METHOD_LABELS, formatBasisPoints } from "@/lib/business/cost-labels";
+import { COST_GROUPS, costGroupOf, costKind, costLabel } from "@/lib/business/cost-catalog";
 import { trpc } from "@/lib/trpc";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@/server/routers";
 
-type Category = (typeof COST_CATEGORIES)[number];
+type Category = string;
 type FeeMethod = keyof typeof FEE_METHOD_LABELS;
 
 const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
@@ -52,20 +53,38 @@ function ReviewBar({
   );
 }
 
+/** Two steps, as in the DRE: first the group (Pessoal, Impostos…), then the line. */
 function CategoryChoice({ value, onChange }: { value: Category; onChange: (value: Category) => void }) {
+  const group = costGroupOf(value);
   return (
-    <View style={{ gap: 6 }}>
-      <Label>CATEGORIA</Label>
+    <View style={{ gap: 8 }}>
+      <Label>GRUPO DO DRE</Label>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {COST_CATEGORIES.map((category) => (
-          <Chip key={category} selected={value === category} onPress={() => onChange(category)}>
-            {COST_CATEGORY_LABELS[category]}
+        {COST_GROUPS.map((item) => (
+          <Chip key={item.id} selected={group.id === item.id} onPress={() => onChange(item.items[0].key)}>
+            {item.label}
           </Chip>
         ))}
       </View>
+      <Label>LINHA</Label>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {group.items.map((item) => (
+          <Chip key={item.key} selected={value === item.key} onPress={() => onChange(item.key)}>
+            {item.label}
+          </Chip>
+        ))}
+      </View>
+      {group.kind === "receita" ? (
+        <Body size={11}>Receitas somam no resultado. Combustível não entra aqui: é calculado pelas leituras dos bicos.</Body>
+      ) : group.kind === "financiamento" ? (
+        <Body size={11}>Parcelas de empréstimos e financiamentos saem depois do lucro operacional, como no DRE.</Body>
+      ) : null}
     </View>
   );
 }
+
+const kindLabel = (category: string) =>
+  costKind(category) === "receita" ? "Receita" : costKind(category) === "financiamento" ? "Empréstimo/financiamento" : "Despesa";
 
 export default function Despesas() {
   const session = useMe();
@@ -76,7 +95,7 @@ export default function Despesas() {
   const ready = Boolean(csrf.data?.token);
 
   return (
-    <GestaoShell title="Despesas" subtitle="Custos que entram no lucro do dia: taxas das maquininhas, custos fixos e despesas avulsas.">
+    <GestaoShell title="Despesas e receitas" subtitle="As linhas do seu DRE: pessoal, impostos, diversos, banco, Ipiranga, empréstimos e outras receitas.">
       {overview.isLoading ? (
         <Card style={{ alignItems: "center", gap: 10 }}>
           <ActivityIndicator color={C.green} />
@@ -189,7 +208,7 @@ function FeeRates({ data, canEdit, onSaved }: { data: Overview; canEdit: boolean
 
 function FixedCosts({ data, canEdit, onSaved }: { data: Overview; canEdit: boolean; onSaved: () => void }) {
   const [open, setOpen] = useState(false);
-  const [category, setCategory] = useState<Category>("folha");
+  const [category, setCategory] = useState<Category>("pessoal.funcionarios");
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
   const [start, setStart] = useState(data.month);
@@ -209,10 +228,10 @@ function FixedCosts({ data, canEdit, onSaved }: { data: Overview; canEdit: boole
   const total = active.reduce((sum, cost) => sum + BigInt(cost.monthlyAmountCents), 0n);
   return (
     <View style={{ gap: 12 }}>
-      <SectionTitle title="Custos fixos mensais" eyebrow={`${formatCents(total)} EM ${monthLabel(data.month).toUpperCase()} · REPARTIDOS POR DIA`} />
+      <SectionTitle title="Lançamentos mensais fixos" eyebrow={`${formatCents(total)} EM ${monthLabel(data.month).toUpperCase()} · REPARTIDOS POR DIA`} />
       <Card style={{ gap: 10 }}>
         {data.fixedCosts.length === 0 ? (
-          <Body>Nenhum custo fixo cadastrado. Comece pela folha com encargos, aluguel e energia.</Body>
+          <Body>Nenhum lançamento fixo. Cadastre as linhas que se repetem todo mês no seu DRE: salários, GPS, FGTS, CPFL, Ipiranga Imobiliária, parcelas de empréstimos.</Body>
         ) : (
           data.fixedCosts.map((cost) => (
             <View key={cost.id} style={{ gap: 6, paddingVertical: 6, borderTopWidth: 1, borderTopColor: C.line, opacity: cost.activeInMonth ? 1 : 0.55 }}>
@@ -220,7 +239,7 @@ function FixedCosts({ data, canEdit, onSaved }: { data: Overview; canEdit: boole
                 <View style={{ flexShrink: 1 }}>
                   <Text style={{ color: C.ink, fontFamily: F.bold, fontSize: 14 }}>{cost.description}</Text>
                   <Text style={{ color: C.muted, fontFamily: F.regular, fontSize: 12 }}>
-                    {COST_CATEGORY_LABELS[cost.category]} · desde {cost.startMonth.slice(5)}/{cost.startMonth.slice(0, 4)}
+                    {costGroupOf(cost.category).label} · {costLabel(cost.category)} · desde {cost.startMonth.slice(5)}/{cost.startMonth.slice(0, 4)}
                     {cost.endMonth ? ` · até ${cost.endMonth.slice(5)}/${cost.endMonth.slice(0, 4)}` : ""}
                   </Text>
                 </View>
@@ -259,7 +278,7 @@ function FixedCosts({ data, canEdit, onSaved }: { data: Overview; canEdit: boole
               <Field label="A partir do mês (AAAA-MM)" value={start} onChangeText={setStart} autoCapitalize="none" />
               {review ? (
                 <ReviewBar
-                  summary={`${COST_CATEGORY_LABELS[category]}: ${description.trim()} · R$ ${amount} por mês a partir de ${start}.`}
+                  summary={`${kindLabel(category)} · ${costLabel(category)}: ${description.trim()} · R$ ${amount} por mês a partir de ${start}.`}
                   pending={add.isPending}
                   error={error}
                   onBack={() => setReview(false)}
@@ -278,7 +297,7 @@ function FixedCosts({ data, canEdit, onSaved }: { data: Overview; canEdit: boole
             </View>
           ) : (
             <Button compact variant="secondary" icon="plus" onPress={() => { setStart(data.month); setOpen(true); }}>
-              Adicionar custo fixo
+              Adicionar lançamento fixo
             </Button>
           )
         ) : null}
@@ -301,7 +320,7 @@ function MonthExpenses({
   onSaved: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [category, setCategory] = useState<Category>("manutencao");
+  const [category, setCategory] = useState<Category>("diversos.despesas_gerais");
   const [date, setDate] = useState(todayLocal());
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
@@ -326,7 +345,7 @@ function MonthExpenses({
   const thisMonth = todayLocal().slice(0, 7);
   return (
     <View style={{ gap: 12 }}>
-      <SectionTitle title="Despesas do mês" eyebrow={`${formatCents(total)} EM ${valid.length} LANÇAMENTO(S)`} />
+      <SectionTitle title="Lançamentos avulsos do mês" eyebrow={`${formatCents(total)} EM ${valid.length} LANÇAMENTO(S)`} />
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <Button compact variant="secondary" icon="chevron-left" onPress={() => setMonth(shiftMonth(month, -1))}>
           Mês anterior
@@ -348,7 +367,7 @@ function MonthExpenses({
               <Field label="Valor (R$)" value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="Ex.: 380,00" />
               {review ? (
                 <ReviewBar
-                  summary={`${brDate(date)} · ${COST_CATEGORY_LABELS[category]}: ${description.trim()} · R$ ${amount}. Entra no lucro desse dia.`}
+                  summary={`${brDate(date)} · ${kindLabel(category)} · ${costLabel(category)}: ${description.trim()} · R$ ${amount}. Entra no resultado desse dia.`}
                   pending={add.isPending}
                   error={error}
                   onBack={() => setReview(false)}
@@ -367,7 +386,7 @@ function MonthExpenses({
             </View>
           ) : (
             <Button compact variant="secondary" icon="plus" onPress={() => { setDate(todayLocal()); setOpen(true); }}>
-              Lançar despesa
+              Lançar despesa ou receita
             </Button>
           )
         ) : null}
@@ -389,7 +408,7 @@ function MonthExpenses({
                     {expense.description}
                   </Text>
                   <Text style={{ color: C.muted, fontFamily: F.regular, fontSize: 12 }}>
-                    {brDate(expense.date)} · {COST_CATEGORY_LABELS[expense.category]} · {expense.author}
+                    {brDate(expense.date)} · {costLabel(expense.category)} · {expense.author}
                     {expense.canceled ? ` · cancelada: ${expense.cancelReason}` : ""}
                   </Text>
                 </View>

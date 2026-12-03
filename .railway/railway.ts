@@ -1,4 +1,4 @@
-import { defineRailway, github, mysql, project, service, volume } from "railway/iac";
+import { defineRailway, github, mysql, preserve, project, service, volume } from "railway/iac";
 
 // GAS PUMP: app (Dockerfile at the repo root) + MySQL in the same region.
 // US East is the Railway region closest to Brazil.
@@ -27,7 +27,8 @@ export default defineRailway((ctx) => {
       PORT: "3000",
       NODE_ENV: "production",
       PUBLIC_APP_URL: demo ? "https://gas-pump-demo.up.railway.app" : "https://posto.trustcorp.com.br",
-      ...(demo ? { DEMO_MODE: "true" } : {}),
+      // DEMO_PROFILE_B64: station averages for the demo seed, set only in Railway (never in Git).
+      ...(demo ? { DEMO_MODE: "true", DEMO_PROFILE_B64: preserve() } : {}),
       DATABASE_URL: MySQL.env.MYSQL_URL,
     },
   });
