@@ -18,7 +18,13 @@ export type DemoProfile = {
   /** Share of each shift's fuel revenue by payment method; aPrazo is settled later. */
   cashMix: { dinheiro: number; pix: number; debito: number; credito: number; aPrazo: number };
   feeBasisPoints: { pix: number; debito: number; credito: number };
+  /**
+   * A past month reproduced exactly from the station's sales report: per fuel, the liters
+   * ("12345.678"), the sales and the cost of what was sold. Other months follow the averages.
+   */
+  closedMonth?: { month: string; products: DemoClosedProduct[] };
 };
+export type DemoClosedProduct = { code: string; liters: string; revenueCents: number; costCents: number };
 
 export const DEFAULT_DEMO_PROFILE: DemoProfile = {
   source: "perfil fictício padrão",
@@ -49,6 +55,27 @@ export const DEFAULT_DEMO_PROFILE: DemoProfile = {
   feeBasisPoints: { pix: 49, debito: 119, credito: 259 },
 };
 
+function validClosedMonth(profile: DemoProfile) {
+  const closed = profile.closedMonth;
+  if (closed === undefined) return true;
+  const codes = new Set(profile.products.map((product) => product.code));
+  return (
+    /^\d{4}-(0[1-9]|1[0-2])$/.test(closed.month) &&
+    Array.isArray(closed.products) &&
+    closed.products.length > 0 &&
+    new Set(closed.products.map((product) => product.code)).size === closed.products.length &&
+    closed.products.every(
+      (product) =>
+        codes.has(product.code) &&
+        /^\d{1,9}\.\d{3}$/.test(product.liters) &&
+        BigInt(product.liters.replace(".", "")) > 0n &&
+        Number.isSafeInteger(product.revenueCents) &&
+        Number.isSafeInteger(product.costCents) &&
+        product.revenueCents > 0 &&
+        product.costCents > 0,
+    )
+  );
+}
 function validLine(line: DemoCostLine) {
   return isCostCategory(line.category) && Number.isSafeInteger(line.monthlyCents) && line.monthlyCents >= 0;
 }
@@ -61,7 +88,8 @@ export function loadDemoProfile(raw = process.env.DEMO_PROFILE_B64): DemoProfile
     !Array.isArray(profile.products) ||
     profile.products.length === 0 ||
     profile.products.some((p) => !(p.litersMonth > 0 && p.priceCents > p.marginCents && p.marginCents > 0)) ||
-    lines.some((line) => !validLine(line))
+    lines.some((line) => !validLine(line)) ||
+    !validClosedMonth(profile)
   ) {
     throw new Error("DEMO_PROFILE_B64 inválido: confira produtos e categorias.");
   }

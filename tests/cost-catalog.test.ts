@@ -95,4 +95,14 @@ describe("demo profile", () => {
     const bad = Buffer.from(JSON.stringify({ ...DEFAULT_DEMO_PROFILE, fixed: [{ category: "folha", description: "x", monthlyCents: 1 }] })).toString("base64");
     expect(() => loadDemoProfile(bad)).toThrow("DEMO_PROFILE_B64");
   });
+
+  it("accepts a closed month only with known fuels and exact liters", () => {
+    const encode = (closedMonth: unknown) => Buffer.from(JSON.stringify({ ...DEFAULT_DEMO_PROFILE, closedMonth })).toString("base64");
+    const product = { code: "ET", liters: "78492.030", revenueCents: 32_768_129, costCents: 28_004_123 };
+    expect(loadDemoProfile(encode({ month: "2026-11", products: [product] })).closedMonth?.products[0].liters).toBe("78492.030");
+    expect(() => loadDemoProfile(encode({ month: "2026-13", products: [product] }))).toThrow("DEMO_PROFILE_B64");
+    expect(() => loadDemoProfile(encode({ month: "2026-11", products: [{ ...product, code: "XX" }] }))).toThrow("DEMO_PROFILE_B64");
+    expect(() => loadDemoProfile(encode({ month: "2026-11", products: [{ ...product, liters: "78492.03" }] }))).toThrow("DEMO_PROFILE_B64");
+    expect(() => loadDemoProfile(encode({ month: "2026-11", products: [product, product] }))).toThrow("DEMO_PROFILE_B64");
+  });
 });

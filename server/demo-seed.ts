@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { like } from "drizzle-orm";
 import { businessExpenses, businessFixedCosts, businessPaymentFeeRates, businessUsers } from "../drizzle/schema";
 import { loadDemoProfile } from "./demo-profile";
+import { applyMovingAverageDelta, litersAtPriceToCents, type MovingAverageState } from "../lib/business/fuel-domain";
 import { DEMO_ACCOUNTS, DEMO_EMAIL_DOMAIN, DEMO_PASSWORD } from "../shared/demo";
 import { hashPassword } from "./auth/security";
 import { getDb } from "./db";
@@ -67,6 +68,17 @@ function shiftDate(date: string, days: number) {
   const value = new Date(`${date}T12:00:00Z`);
   value.setUTCDate(value.getUTCDate() + days);
   return value.toISOString().slice(0, 10);
+}
+
+function lastDayOf(month: string) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10);
+}
+/** Demand of a day relative to an average day: season, Friday/Saturday peaks, short Sundays. */
+function dayFactorOf(date: string, kind: string) {
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  const weekdayFactor = weekday === 5 ? 1.08 : weekday === 6 ? 1.05 : 1;
+  return (kind === "normal" ? 1 : 0.65) * SEASON[Number(date.slice(5, 7)) - 1] * weekdayFactor;
 }
 
 type Log = (line: string) => void;
@@ -190,9 +202,131 @@ export async function seedDemo(log: Log = console.log) {
     nozzles.push({ id, productIndex, tankIndex: productIndex, share, counter: BigInt(int(150_000, 900_000)) * 1000n });
   }
   log("Pista cadastrada: 3 combustíveis, 3 tanques, 2 bombas, 5 bicos.");
+  const firstDay = shiftDate(today, -FUEL_DAYS);
+
+  // Closed month: the station's own monthly report, reproduced to the milliliter and the cent.
+  // Its readings are planned up front (random day-to-day shape, exact totals). Sales run at two
+  // prices one cent apart, switching mid-month, so liters × price add up to the reported sales.
+  // Deliveries are priced so the moving average cost of what is sold adds up to the reported
+  // cost, and a last delivery before the final shift closes the remaining cents.
+  type ClosedPlan = {
+    liters: bigint;
+    revenue: bigint;
+    cost: bigint;
+    lowPrice: number;
+    costPerLiter: number;
+    /** First slot sold at lowPrice + 1. */
+    switchSlot: number;
+    sold: bigint;
+    revenueSoFar: bigint;
+    costSoFar: bigint;
+  };
+  const closedSlots: string[] = [];
+  const closedSlotIndex = new Map<string, number>();
+  const closedMilli = new Map<string, bigint>();
+  const closedPlans = new Map<number, ClosedPlan>();
+  let beforeClosed = "";
+  const closedMonth = profile.closedMonth;
+  if (closedMonth) {
+    const monthStart = `${closedMonth.month}-01`;
+    const monthEnd = lastDayOf(closedMonth.month);
+    if (monthStart <= firstDay || monthEnd >= today) {
+      log(`  Mês fechado ${closedMonth.month} fora do período da demonstração: seguem as médias.`);
+    } else {
+      const previous = shiftDate(monthStart, -1);
+      beforeClosed = `${previous}|${scheduleFor(previous).shifts.at(-1)!.id}`;
+      const weights = new Map<number, { key: string; slot: number; weight: bigint }[]>();
+      for (let date = monthStart; date <= monthEnd; date = shiftDate(date, 1)) {
+        const schedule = scheduleFor(date);
+        for (const shift of schedule.shifts) {
+          const slot = closedSlots.length;
+          const key = `${date}|${shift.id}`;
+          closedSlots.push(key);
+          closedSlotIndex.set(key, slot);
+          for (const [index, [, productIndex, share]] of layout.entries()) {
+            const liters = products[productIndex].daily * share * 0.5 * dayFactorOf(date, schedule.kind) * between(0.85, 1.15);
+            const list = weights.get(productIndex) ?? [];
+            weights.set(productIndex, list);
+            list.push({ key: `${key}|${index}`, slot, weight: BigInt(Math.max(1, Math.round(liters * 1000))) });
+          }
+        }
+      }
+      for (const target of closedMonth.products) {
+        const index = products.findIndex((product) => product.code === target.code);
+        const list = weights.get(index) ?? [];
+        const liters = BigInt(target.liters.replace(".", ""));
+        const revenue = BigInt(target.revenueCents);
+        const lowPrice = Number((revenue * 1000n) / liters);
+        const highLiters = revenue * 1000n - BigInt(lowPrice) * liters;
+        const total = list.reduce((sum, reading) => sum + reading.weight, 0n);
+        let switchSlot = closedSlots.length;
+        let bestGap = -1n;
+        let tail = 0n;
+        for (let slot = closedSlots.length - 1; slot >= 1 && highLiters > 0n; slot -= 1) {
+          for (const reading of list) if (reading.slot === slot) tail += reading.weight;
+          const diff = (tail * liters) / total - highLiters;
+          const gap = diff < 0n ? -diff : diff;
+          if (bestGap < 0n || gap < bestGap) {
+            bestGap = gap;
+            switchSlot = slot;
+          }
+        }
+        const low = list.filter((reading) => reading.slot < switchSlot);
+        const high = list.filter((reading) => reading.slot >= switchSlot);
+        const spread = (group: typeof list, amount: bigint) => {
+          const weight = group.reduce((sum, reading) => sum + reading.weight, 0n);
+          let left = amount;
+          group.forEach((reading, position) => {
+            const milli = position === group.length - 1 ? left : (amount * reading.weight) / weight;
+            left -= milli;
+            closedMilli.set(reading.key, milli);
+          });
+        };
+        spread(low, liters - highLiters);
+        if (high.length) spread(high, highLiters);
+        // Each reading rounds to the cent; moving a few milliliters between the last reading at
+        // the low price and the first at the high price absorbs that rounding.
+        const revenueOf = (reading: (typeof list)[number], milli: bigint) =>
+          BigInt(litersAtPriceToCents(milli, reading.slot < switchSlot ? lowPrice : lowPrice + 1));
+        const planned = list.reduce((sum, reading) => sum + revenueOf(reading, closedMilli.get(reading.key)!), 0n);
+        if (planned !== revenue) {
+          const a = low.at(-1);
+          const b = high[0];
+          if (!a || !b) throw new Error(`Não foi possível fechar a venda exata de ${target.code}.`);
+          const ma = closedMilli.get(a.key)!;
+          const mb = closedMilli.get(b.key)!;
+          const rest = planned - revenueOf(a, ma) - revenueOf(b, mb);
+          let found = false;
+          for (let step = 1n; step <= 200_000n && !found; step += 1n) {
+            for (const delta of [step, -step]) {
+              const na = ma - delta;
+              const nb = mb + delta;
+              if (na <= 0n || nb <= 0n || rest + revenueOf(a, na) + revenueOf(b, nb) !== revenue) continue;
+              closedMilli.set(a.key, na);
+              closedMilli.set(b.key, nb);
+              found = true;
+              break;
+            }
+          }
+          if (!found) throw new Error(`Não foi possível fechar a venda exata de ${target.code}.`);
+        }
+        closedPlans.set(index, {
+          liters,
+          revenue,
+          cost: BigInt(target.costCents),
+          lowPrice,
+          costPerLiter: (target.costCents * 1000) / Number(liters),
+          switchSlot,
+          sold: 0n,
+          revenueSoFar: 0n,
+          costSoFar: 0n,
+        });
+      }
+      log(`  Mês fechado ${closedMonth.month}: ${closedSlots.length} turnos com os totais do relatório do posto.`);
+    }
+  }
 
   // Opening day: prices, first loads and meter baselines --------------------------------------
-  const firstDay = shiftDate(today, -FUEL_DAYS);
   const start = at(firstDay, "05:00");
   for (const [index, product] of products.entries()) {
     await createFuelPrice(manager, {
@@ -203,18 +337,93 @@ export async function seedDemo(log: Log = console.log) {
   }
   const suppliers = ["Distribuidora Rota Paulista (DEMO)", "Combustíveis Interior SP (DEMO)"];
   let documentNumber = 48_210;
-  async function receive(tankIndex: number, quantity: number, when: Date) {
-    const cost = Math.round(costs[tankIndex] * between(0.98, 1.02));
-    await createFuelReceipt(manager, {
+  /** Mirror of each product's moving average cost, checked against every service result. */
+  const ledgers: MovingAverageState[] = products.map(() => ({ quantityMilliLiters: "0", inventoryValueCents: "0", costKnown: true }));
+  async function receive(tankIndex: number, liters: number, when: Date, cost = Math.round(costs[tankIndex] * between(0.98, 1.02))) {
+    const quantity = BigInt(liters) * 1000n;
+    const result = await createFuelReceipt(manager, {
       productId: productIds[tankIndex],
       tankId: tanks[tankIndex].id,
       supplier: suppliers[tankIndex % 2],
       documentReference: `NF ${documentNumber++}`,
-      quantityLiters: `${quantity}.000`,
+      quantityLiters: toLiters(quantity),
       unitCostPerLiter: money(cost),
       receivedAt: when.toISOString(),
     });
-    tanks[tankIndex].theoretical += BigInt(quantity) * 1000n;
+    tanks[tankIndex].theoretical += quantity;
+    ledgers[tankIndex] = applyMovingAverageDelta(ledgers[tankIndex], quantity, result.totalCostCents).state;
+  }
+  /** Unit cost of a delivery that brings the average to what the rest of the closed month needs. */
+  function steerCost(index: number, plan: ClosedPlan, liters: number) {
+    const remaining = plan.liters - plan.sold;
+    if (remaining <= 0n) return undefined;
+    const stock = Number(ledgers[index].quantityMilliLiters);
+    const value = Number(ledgers[index].inventoryValueCents ?? "0");
+    const perMilli = Number(plan.cost - plan.costSoFar) / Number(remaining);
+    const unit = Math.round((perMilli * (stock + liters * 1000) - value) / liters);
+    return Math.min(Math.round(plan.costPerLiter * 1.15), Math.max(Math.round(plan.costPerLiter * 0.85), unit));
+  }
+  /**
+   * Last delivery of the closed month, before its final shift. For each volume it finds the
+   * inventory value whose final issues cost exactly what the month still needs, then writes that
+   * value as one or two whole-liter invoices a few cents apart.
+   */
+  async function closeCost(index: number, plan: ClosedPlan, when: Date) {
+    const lastSlot = closedSlots[closedSlots.length - 1];
+    const finals = nozzles.flatMap((nozzle, n) => (nozzle.productIndex === index ? [closedMilli.get(`${lastSlot}|${n}`) ?? 0n] : [])).filter((milli) => milli > 0n);
+    const sold = finals.reduce((sum, milli) => sum + milli, 0n);
+    const need = plan.cost - plan.costSoFar;
+    const ledger = ledgers[index];
+    const stock = BigInt(ledger.quantityMilliLiters);
+    const value = BigInt(ledger.inventoryValueCents ?? "0");
+    const room = Number((BigInt(products[index].capacity) * 1000n - stock) / 1000n) - 500;
+    const top = Math.min(room, products[index].load);
+    const issuedFor = (quantity: bigint, worth: bigint) => {
+      let state: MovingAverageState = { quantityMilliLiters: quantity.toString(), inventoryValueCents: worth.toString(), costKnown: true };
+      let total = 0n;
+      for (const milli of finals) {
+        const issued = applyMovingAverageDelta(state, -milli, null);
+        total += issued.issueCostCents ?? 0n;
+        state = issued.state;
+      }
+      return total;
+    };
+    const lowest = BigInt(Math.round(plan.costPerLiter * 0.85));
+    const highest = BigInt(Math.round(plan.costPerLiter * 1.15));
+    for (let liters = top; liters >= 1_000 && sold > 0n; liters -= 1) {
+      const volume = BigInt(liters);
+      const quantity = stock + volume * 1000n;
+      const center = (need * quantity) / sold;
+      let low = center - 100_000n;
+      let high = center + 100_000n;
+      if (low < 0n || issuedFor(quantity, low) >= need || issuedFor(quantity, high) < need) continue;
+      while (high - low > 1n) {
+        const middle = (low + high) / 2n;
+        if (issuedFor(quantity, middle) < need) low = middle;
+        else high = middle;
+      }
+      if (issuedFor(quantity, high) !== need) continue;
+      const extra = high - value;
+      if (extra <= 0n) continue;
+      const unit = extra / volume;
+      const rest = extra % volume;
+      // (volume − b) liters at base and b liters at base + d add up to exactly `extra`.
+      for (const d of [1n, 2n, 3n]) {
+        for (let k = 0n; k < d; k += 1n) {
+          const share = k * volume + rest;
+          if (share % d !== 0n) continue;
+          const b = share / d;
+          const base = unit - k;
+          if (base < lowest || base + d > highest) continue;
+          if (b !== 0n && (b < 500n || volume - b < 500n)) continue;
+          await receive(index, Number(volume - b), when, Number(base));
+          if (b > 0n) await receive(index, Number(b), addMinutes(when, 1), Number(base + d));
+          return;
+        }
+      }
+    }
+    log(`  Aviso: não foi possível fechar o custo exato de ${products[index].code}; entrega comum.`);
+    if (top > 1_000) await receive(index, top, when);
   }
   for (const [index, product] of products.entries()) {
     await receive(index, product.start, addMinutes(start, 5 + index));
@@ -238,9 +447,6 @@ export async function seedDemo(log: Log = console.log) {
     const date = shiftDate(firstDay, day);
     const schedule = scheduleFor(date);
     const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-    const season = SEASON[Number(date.slice(5, 7)) - 1];
-    const growth = 1;
-    const weekdayFactor = weekday === 5 ? 1.08 : weekday === 6 ? 1.05 : 1;
 
     // Weekly physical measurement on Mondays, before the station opens.
     if (weekday === 1 && day > 0) {
@@ -263,12 +469,15 @@ export async function seedDemo(log: Log = console.log) {
     for (const shift of schedule.shifts) {
       const end = at(date, shift.end);
       if (end.getTime() > now.getTime() - 60_000) continue;
-      const dayFactor = (schedule.kind === "normal" ? 1 : 0.65) * season * growth * weekdayFactor;
+      const dayFactor = dayFactorOf(date, schedule.kind);
+      const slotKey = `${date}|${shift.id}`;
+      const slot = closedSlotIndex.get(slotKey);
 
       // Monthly repricing on the 1st. The change takes effect exactly at this shift-end reading,
       // which is the boundary of every nozzle, so no interval crosses two prices.
       if (day > 0 && date.endsWith("-01") && shift.id === "turno-1") {
         for (const index of products.keys()) {
+          if (slot !== undefined && closedPlans.has(index)) continue;
           prices[index] = Math.round(products[index].price * between(0.975, 1.025));
           costs[index] = prices[index] - Math.round(products[index].margin * between(0.9, 1.1));
           await createFuelPrice(manager, {
@@ -279,35 +488,67 @@ export async function seedDemo(log: Log = console.log) {
           priceChanges += 1;
         }
       }
-      for (const nozzle of nozzles) {
+      // Closed month prices: the low one from the last reading before the month, one cent more
+      // from the end of the slot before switchSlot.
+      for (const [index, plan] of closedPlans) {
+        const next = slotKey === beforeClosed ? plan.lowPrice : slot === plan.switchSlot - 1 ? plan.lowPrice + 1 : null;
+        if (next === null) continue;
+        prices[index] = next;
+        costs[index] = Math.round(plan.costPerLiter);
+        await createFuelPrice(manager, { productId: productIds[index], price: money(next), effectiveAt: end.toISOString() });
+        priceChanges += 1;
+      }
+      for (const [nozzleIndex, nozzle] of nozzles.entries()) {
         const product = products[nozzle.productIndex];
-        const liters = Math.max(0, product.daily * nozzle.share * 0.5 * dayFactor * between(0.85, 1.15));
-        const milli = BigInt(Math.round(liters * 1000));
+        const planned = closedMilli.get(`${slotKey}|${nozzleIndex}`);
+        const milli = planned ?? BigInt(Math.round(Math.max(0, product.daily * nozzle.share * 0.5 * dayFactor * between(0.85, 1.15)) * 1000));
         const previous = nozzle.counter;
         nozzle.counter += milli;
         tanks[nozzle.tankIndex].theoretical -= milli;
-        await recordFuelInterval(attendant, {
+        const result = await recordFuelInterval(attendant, {
           nozzleId: nozzle.id,
           previousCounterLiters: toLiters(previous),
           finalCounterLiters: toLiters(nozzle.counter),
           measuredAt: end.toISOString(),
         });
         readings += 1;
-        const key = `${date}|${shift.id}`;
-        shiftRevenue.set(key, (shiftRevenue.get(key) ?? 0) + Number((milli * BigInt(prices[nozzle.productIndex])) / 1000n));
+        if (milli > 0n) {
+          const issued = applyMovingAverageDelta(ledgers[nozzle.tankIndex], -milli, null);
+          if (issued.issueCostCents !== result.costCents) throw new Error("Custo médio da demonstração divergiu do serviço.");
+          ledgers[nozzle.tankIndex] = issued.state;
+        }
+        const plan = planned === undefined ? undefined : closedPlans.get(nozzle.productIndex);
+        if (plan) {
+          plan.sold += milli;
+          plan.revenueSoFar += result.revenueCents;
+          plan.costSoFar += result.costCents ?? 0n;
+        }
+        shiftRevenue.set(slotKey, (shiftRevenue.get(slotKey) ?? 0) + Number(result.revenueCents));
       }
       // Refill a tank when it drops under 40% of its capacity, shortly after the shift.
       for (const [index, tank] of tanks.entries()) {
+        const plan = closedPlans.get(index);
+        if (plan && slot === closedSlots.length - 2) {
+          await closeCost(index, plan, addMinutes(end, 20 + index));
+          continue;
+        }
         const capacity = BigInt(products[index].capacity) * 1000n;
         if (tank.theoretical * 10n < capacity * 4n) {
           const room = Number((capacity - tank.theoretical) / 1000n);
           const load = Math.min(room - 500, products[index].load);
-          if (load > 1_000) await receive(index, load, addMinutes(end, 20 + index));
+          const steered = plan && (slot !== undefined || slotKey === beforeClosed) ? steerCost(index, plan, load) : undefined;
+          if (load > 1_000) await receive(index, load, addMinutes(end, 20 + index), steered);
         }
       }
     }
   }
   log(`${readings} leituras de bico e ${priceChanges} reajustes de preço registrados.`);
+  for (const [index, plan] of closedPlans) {
+    const exact = plan.sold === plan.liters && plan.revenueSoFar === plan.revenue && plan.costSoFar === plan.cost;
+    log(
+      `  ${closedMonth!.month} · ${products[index].name}: ${toLiters(plan.sold)} L, venda R$ ${money(Number(plan.revenueSoFar))}, custo R$ ${money(Number(plan.costSoFar))}${exact ? " (igual ao relatório)" : " (DIFERENTE do relatório)"}`,
+    );
+  }
 
   // Operating costs: card fee rates, monthly fixed costs and one-off expenses -----------------
   const database = await getDb();
