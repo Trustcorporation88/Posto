@@ -425,7 +425,8 @@ export async function seedDemo(log: Log = console.log) {
           description: receipt.previous
             ? "Quitação de conta de cliente (DEMO)"
             : `Vendas de combustível · lote ${index + 1} (DEMO)`,
-          reference: receipt.method === "dinheiro" ? "" : receipt.previous ? `Nota ${int(1_000, 9_999)}` : `Lote NSU ${nsu++}`,
+          // Settling a previous account always needs the note number, even in cash.
+          reference: receipt.previous ? `Nota ${int(1_000, 9_999)}` : receipt.method === "dinheiro" ? "" : `Lote NSU ${nsu++}`,
           counterparty: "",
         });
         revision = result.revision;
