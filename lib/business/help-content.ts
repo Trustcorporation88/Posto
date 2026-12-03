@@ -7,6 +7,7 @@ export type HelpSectionId =
   | "regras"
   | "primeiros-passos"
   | "painel"
+  | "resumo"
   | "caixa"
   | "pista"
   | "relatorios"
@@ -117,6 +118,26 @@ export const HELP_SECTIONS: HelpSection[] = [
       {
         kind: "note",
         text: "A projeção usa o ritmo dos dias fechados (até ontem) e soma os custos fixos do mês inteiro. Sem taxas e custos fixos cadastrados, o lucro aparece maior do que o real. São valores gerenciais, não lucro contábil.",
+      },
+    ],
+  },
+  {
+    id: "resumo",
+    title: "Resumo do mês",
+    summary: "Tudo do mês em uma tela, no formato do DRE.",
+    icon: "clipboard",
+    roles: ["owner", "manager", "finance_viewer"],
+    blocks: [
+      { kind: "text", text: "Use Mês anterior e Próximo mês para ver qualquer mês. No mês atual, o resumo vai até ontem; o mês fechado mostra os valores finais." },
+      {
+        kind: "list",
+        items: [
+          "Resultado do mês, lucro operacional, vendas totais e litros vendidos, com projeção do mês em andamento.",
+          "Lucro bruto por negócio: combustíveis, lubrificantes, conveniência e demais receitas, cada um com o custo da mercadoria.",
+          "Combustíveis no mês: litros, participação no volume, preço médio, venda, custo, lucro bruto e margem por litro.",
+          "Demonstrativo: todas as linhas lançadas, agrupadas como no DRE, até o resultado depois dos empréstimos.",
+          "Indicadores: lucro e margem por litro, custos operacionais e ponto de equilíbrio sem e com as parcelas.",
+        ],
       },
     ],
   },
@@ -296,5 +317,6 @@ export function helpSectionForPath(pathname: string): HelpSectionId | null {
   if (pathname.startsWith("/gestao/equipe")) return "equipe";
   if (pathname.startsWith("/gestao/painel")) return "painel";
   if (pathname.startsWith("/gestao/despesas")) return "despesas";
+  if (pathname.startsWith("/gestao/resumo")) return "resumo";
   return null;
 }

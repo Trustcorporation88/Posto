@@ -93,6 +93,11 @@ export type ProductDay = {
   marginPerLiterCents: bigint | null;
   monthMarginPerLiterCents: bigint | null;
   average12MarginPerLiterCents: bigint | null;
+  /** Totals of the days counted in the month result (closed days of the current month). */
+  monthLiters: string;
+  monthRevenueCents: bigint;
+  /** Null when some sale counted in the month has an unknown fuel cost. */
+  monthCostCents: bigint | null;
 };
 
 export type ProfitSummary = {
@@ -114,6 +119,10 @@ export type ProfitSummary = {
     fixedFinancingMonthCents: bigint;
     fixedRevenueMonthCents: bigint;
     expensesByCategory: Record<string, bigint>;
+    /** Amount of each DRE line counted in `totals` (dated amounts + fixed shares of those days). */
+    lines: Record<string, bigint>;
+    /** Card and Pix fees counted in `totals`, by method. */
+    feesByMethod: Record<FeeMethod, bigint>;
     projectedLiters: string | null;
     projectedRevenueCents: bigint | null;
     projectedProfitCents: bigint | null;
@@ -154,11 +163,15 @@ export function profitSummary(input: {
   const monthDates = Array.from({ length: lastDay }, (_, i) => `${month}-${String(i + 1).padStart(2, "0")}`);
   const historyMonths = Array.from({ length: 12 }, (_, i) => shiftMonth(month, i - 12));
   const recentDates = new Set(trailingDates(today, 57).slice(0, 56));
+  // Days that enter the month result: the closed days of the current month, or the whole month.
+  const countedDays = isCurrentMonth ? completedDays : monthDates.length;
+  const countedDates = new Set(monthDates.slice(0, countedDays));
 
   const dayFuel = new Map<string, Bucket>();
   const dayProductLiters = new Map<string, Map<number, bigint>>();
   const dayProduct = new Map<number, Bucket>();
   const monthProduct = new Map<number, Bucket>();
+  const countedProduct = new Map<number, Bucket>();
   const historyProduct = new Map<string, Map<number, Bucket>>();
   const history12Product = new Map<number, Bucket>();
   const recent = new Map<string, bigint>();
@@ -183,6 +196,11 @@ export function profitSummary(input: {
       const product = monthProduct.get(row.productId) ?? bucket();
       add(product, row);
       monthProduct.set(row.productId, product);
+      if (countedDates.has(local)) {
+        const counted = countedProduct.get(row.productId) ?? bucket();
+        add(counted, row);
+        countedProduct.set(row.productId, counted);
+      }
       if (local === date) {
         const selected = dayProduct.get(row.productId) ?? bucket();
         add(selected, row);
@@ -209,15 +227,20 @@ export function profitSummary(input: {
   }
   const byDay = { despesa: new Map<string, bigint>(), receita: new Map<string, bigint>(), financiamento: new Map<string, bigint>() };
   const expensesByCategory: Record<string, bigint> = {};
+  const lines: Record<string, bigint> = {};
   for (const expense of input.expenses) {
     if (monthKey(expense.date) !== month || expense.date > monthDates[monthDates.length - 1]) continue;
     const target = byDay[costKind(expense.category)];
     target.set(expense.date, (target.get(expense.date) ?? 0n) + expense.amountCents);
     expensesByCategory[expense.category] = (expensesByCategory[expense.category] ?? 0n) + expense.amountCents;
+    if (countedDates.has(expense.date)) lines[expense.category] = (lines[expense.category] ?? 0n) + expense.amountCents;
   }
   const activeFixed = input.fixedCosts.filter((cost) => fixedCostActive(cost, month));
   for (const cost of activeFixed) {
     expensesByCategory[cost.category] = (expensesByCategory[cost.category] ?? 0n) + cost.monthlyAmountCents;
+    // The daily shares of days 1…n add up to ⌊monthly × n ÷ days⌋.
+    const share = (cost.monthlyAmountCents * BigInt(countedDays)) / BigInt(monthDays);
+    if (share > 0n) lines[cost.category] = (lines[cost.category] ?? 0n) + share;
   }
   const fixedOf = (kind: "despesa" | "receita" | "financiamento") => activeFixed.filter((cost) => costKind(cost.category) === kind);
   const fixedOperating = fixedOf("despesa");
@@ -341,11 +364,18 @@ export function profitSummary(input: {
   // …and also the monthly loan and financing installments.
   const breakEvenWithFinancingLitersPerDay = breakEven(fixedMonthCents - fixedRevenueMonthCents + fixedFinancingMonthCents);
 
+  const feesMonth = ZERO_FEES();
+  for (const day of monthDates.slice(0, countedDays)) {
+    const fees = feesByDay.get(day);
+    if (fees) for (const method of FEE_METHODS) feesMonth[method] += fees[method];
+  }
+
   const selected = days.find((day) => day.date === date) ?? days[days.length - 1];
   const products: ProductDay[] = productIds.map((productId) => {
     const day = dayProduct.get(productId) ?? bucket();
     const monthBucket = monthProduct.get(productId) ?? bucket();
     const history = history12Product.get(productId) ?? bucket();
+    const counted = countedProduct.get(productId) ?? bucket();
     const margin = day.count === 0 ? 0n : day.costKnown ? day.revenue - day.cost : null;
     return {
       productId,
@@ -355,6 +385,9 @@ export function profitSummary(input: {
       marginPerLiterCents: perLiter(margin, day.milli),
       monthMarginPerLiterCents: perLiter(monthBucket.costKnown ? monthBucket.revenue - monthBucket.cost : null, monthBucket.milli),
       average12MarginPerLiterCents: perLiter(history.costKnown ? history.revenue - history.cost : null, history.milli),
+      monthLiters: milliToLiters(counted.milli),
+      monthRevenueCents: counted.revenue,
+      monthCostCents: counted.costKnown ? counted.cost : null,
     };
   });
 
@@ -383,6 +416,8 @@ export function profitSummary(input: {
       fixedFinancingMonthCents,
       fixedRevenueMonthCents,
       expensesByCategory,
+      lines,
+      feesByMethod: feesMonth,
       projectedLiters,
       projectedRevenueCents,
       projectedProfitCents,
