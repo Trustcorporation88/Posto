@@ -25,7 +25,8 @@ export const COST_GROUPS: CostGroup[] = [
     label: "Outras receitas",
     kind: "receita",
     items: [
-      { key: "receita.lubrificantes", label: "Vendas de lubrificantes" },
+      { key: "receita.lubrificantes", label: "Vendas de lubrificantes e produtos automotivos" },
+      { key: "receita.conveniencia", label: "Vendas da conveniência" },
       { key: "receita.bonificacao", label: "Bonificação de combustível" },
       { key: "receita.outras", label: "Outras receitas" },
     ],
@@ -52,7 +53,8 @@ export const COST_GROUPS: CostGroup[] = [
     label: "Fornecedores (exceto combustível)",
     kind: "despesa",
     items: [
-      { key: "fornecedores.lubrificantes", label: "Compra de lubrificantes" },
+      { key: "fornecedores.lubrificantes", label: "Compra de lubrificantes e produtos automotivos" },
+      { key: "fornecedores.conveniencia", label: "Compra de mercadorias da conveniência" },
       { key: "fornecedores.palheta", label: "Palheta" },
       { key: "fornecedores.alicate_jet", label: "Alicate Jet" },
       { key: "fornecedores.outros", label: "Outros fornecedores" },
