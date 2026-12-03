@@ -6,10 +6,12 @@ import type { AppRouter } from "@/server/routers";
 import { Body, Button, C, Card, F, Icon, Label, Notice, SectionTitle } from "@/components/sobra/ui";
 import { GestaoShell, useMe } from "@/components/sobra/gestao/gestao-shell";
 import { BarChart, Metric, ShareBars } from "@/components/sobra/gestao/dashboard-charts";
-import { FuelMonthly } from "@/components/sobra/gestao/fuel-monthly";
+import { ProfitPanel } from "@/components/sobra/gestao/profit-panel";
 import { formatCents, formatMilliLiters } from "@/lib/business/fuel-domain";
 import { litersToMilli } from "@/lib/business/dashboard";
 import { trpc } from "@/lib/trpc";
+
+const PROFIT_ROLES = ["owner", "manager", "finance_viewer"];
 
 type Overview = inferRouterOutputs<AppRouter>["dashboard"]["overview"];
 
@@ -55,12 +57,18 @@ export default function Painel() {
 
 function PainelContent({ data }: { data: Overview }) {
   const router = useRouter();
+  // Owner, manager and finance see one answer: the result of the day and of the month.
+  // Cashiers and attendants keep the operational view of what they handle.
+  if (PROFIT_ROLES.includes(data.role)) {
+    return (
+      <View style={{ gap: 24 }}>
+        {data.setup ? <SetupChecklist steps={data.setup} /> : null}
+        <ProfitPanel />
+      </View>
+    );
+  }
   return (
     <View style={{ gap: 24 }}>
-      {data.setup ? <SetupChecklist steps={data.setup} /> : null}
-      {/* Month, projection and 12-month history first: they are meaningful at any hour,
-          while "today" is still empty before the first shift closes. */}
-      {data.fuel ? <FuelMonthly /> : null}
       {data.cash ? <CashToday cash={data.cash} /> : null}
       {data.fuel ? <FuelToday fuel={data.fuel} /> : null}
       {data.cash || data.fuel ? (

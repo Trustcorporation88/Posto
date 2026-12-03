@@ -36,6 +36,7 @@ import {
 import { fuelRouter } from "./modules/fuel";
 import { cashRouter } from "./modules/cash";
 import { dashboardRouter } from "./modules/dashboard";
+import { costsRouter, profitRouter } from "./modules/costs";
 
 const loginRateLimiter = new LoginRateLimiter();
 const emailSchema = z.string().refine(validEmail, "E-mail inválido.");
@@ -302,6 +303,8 @@ export const appRouter = router({
   businessAdmin,
   cash: cashRouter,
   dashboard: dashboardRouter,
+  profit: profitRouter,
+  costs: costsRouter,
   fuel: fuelRouter,
 });
 

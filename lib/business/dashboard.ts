@@ -105,6 +105,8 @@ export type SetupStepId =
   | "baselines"
   | "measurements"
   | "team"
+  | "fees"
+  | "fixed"
   | "cash";
 
 export type SetupStep = {
@@ -112,7 +114,7 @@ export type SetupStep = {
   title: string;
   detail: string;
   done: boolean;
-  href: "/gestao/pista" | "/gestao/equipe" | "/gestao/caixa";
+  href: "/gestao/pista" | "/gestao/equipe" | "/gestao/caixa" | "/gestao/despesas";
 };
 
 export type SetupFacts = {
@@ -125,6 +127,9 @@ export type SetupFacts = {
   teamMembers: number;
   pendingInvites: number;
   cashTurns: number;
+  /** Payment methods with a fee rate (0 to 3). */
+  feeRates: number;
+  fixedCosts: number;
 };
 
 /** First-use checklist in the order the configuration depends on itself. */
@@ -182,6 +187,20 @@ export function setupSteps(facts: SetupFacts): SetupStep[] {
           : "Gerente, caixa e frentistas",
       done: facts.teamMembers > 1 || facts.pendingInvites > 0,
       href: "/gestao/equipe",
+    },
+    {
+      id: "fees",
+      title: "Informar as taxas das maquininhas",
+      detail: facts.feeRates ? `${facts.feeRates} de 3 meios informados` : "Pix, débito e crédito",
+      done: facts.feeRates >= 3,
+      href: "/gestao/despesas",
+    },
+    {
+      id: "fixed",
+      title: "Cadastrar os custos fixos do mês",
+      detail: facts.fixedCosts ? `${facts.fixedCosts} custo(s) fixo(s)` : "Folha, aluguel, energia…",
+      done: facts.fixedCosts > 0,
+      href: "/gestao/despesas",
     },
     {
       id: "cash",
