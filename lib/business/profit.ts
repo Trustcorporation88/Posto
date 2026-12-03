@@ -10,6 +10,7 @@
  */
 import { litersToMilli, localDateKey, milliToLiters, trailingDates } from "./dashboard";
 import { daysInMonth, monthKey, shiftMonth } from "./fuel-analytics";
+import { costKind } from "./cost-catalog";
 
 export type FeeMethod = "pix" | "debito" | "credito";
 export const FEE_METHODS: FeeMethod[] = ["pix", "debito", "credito"];
@@ -36,8 +37,14 @@ export type DayResult = {
   feesCents: bigint;
   expensesCents: bigint;
   fixedCents: bigint;
-  /** null when some sale of the day has an unknown fuel cost. */
+  /** Other revenue (lubricants, bonuses), dated and fixed share. */
+  otherRevenueCents: bigint;
+  /** Operating profit; null when some sale of the day has an unknown fuel cost. */
   profitCents: bigint | null;
+  /** Loan and financing installments, dated and fixed share. */
+  financingCents: bigint;
+  /** Result after loans and financing (the DRE "resultado do exercício"). */
+  resultCents: bigint | null;
   readingCount: number;
   cardReceiptsCents: bigint;
   litersByProduct: Record<number, string>;
@@ -104,11 +111,15 @@ export type ProfitSummary = {
     days: DayResult[];
     totals: Omit<DayResult, "date" | "readingCount" | "cardReceiptsCents" | "litersByProduct"> & { readingCount: number };
     fixedMonthCents: bigint;
+    fixedFinancingMonthCents: bigint;
+    fixedRevenueMonthCents: bigint;
     expensesByCategory: Record<string, bigint>;
     projectedLiters: string | null;
     projectedRevenueCents: bigint | null;
     projectedProfitCents: bigint | null;
+    projectedResultCents: bigint | null;
     breakEvenLitersPerDay: string | null;
+    breakEvenWithFinancingLitersPerDay: string | null;
     averageLitersPerDay: string | null;
   };
   /** Margin per liter of each product in the last 12 closed months. */
@@ -196,18 +207,28 @@ export function profitSummary(input: {
     day[receipt.method] += receipt.amountCents;
     cardByDay.set(receipt.date, day);
   }
-  const expensesByDay = new Map<string, bigint>();
+  const byDay = { despesa: new Map<string, bigint>(), receita: new Map<string, bigint>(), financiamento: new Map<string, bigint>() };
   const expensesByCategory: Record<string, bigint> = {};
   for (const expense of input.expenses) {
     if (monthKey(expense.date) !== month || expense.date > monthDates[monthDates.length - 1]) continue;
-    expensesByDay.set(expense.date, (expensesByDay.get(expense.date) ?? 0n) + expense.amountCents);
+    const target = byDay[costKind(expense.category)];
+    target.set(expense.date, (target.get(expense.date) ?? 0n) + expense.amountCents);
     expensesByCategory[expense.category] = (expensesByCategory[expense.category] ?? 0n) + expense.amountCents;
   }
   const activeFixed = input.fixedCosts.filter((cost) => fixedCostActive(cost, month));
   for (const cost of activeFixed) {
     expensesByCategory[cost.category] = (expensesByCategory[cost.category] ?? 0n) + cost.monthlyAmountCents;
   }
-  const fixedMonthCents = activeFixed.reduce((sum, cost) => sum + cost.monthlyAmountCents, 0n);
+  const fixedOf = (kind: "despesa" | "receita" | "financiamento") => activeFixed.filter((cost) => costKind(cost.category) === kind);
+  const fixedOperating = fixedOf("despesa");
+  const fixedRevenue = fixedOf("receita");
+  const fixedFinancing = fixedOf("financiamento");
+  const total = (list: FixedCostRow[]) => list.reduce((sum, cost) => sum + cost.monthlyAmountCents, 0n);
+  const fixedMonthCents = total(fixedOperating);
+  const fixedRevenueMonthCents = total(fixedRevenue);
+  const fixedFinancingMonthCents = total(fixedFinancing);
+  const shareOf = (list: FixedCostRow[], day: number) =>
+    list.reduce((sum, cost) => sum + fixedShare(cost.monthlyAmountCents, day, monthDays), 0n);
 
   const feesByDay = new Map<string, Record<FeeMethod, bigint>>();
   const days: DayResult[] = monthDates.map((day, index) => {
@@ -217,9 +238,12 @@ export function profitSummary(input: {
     for (const method of FEE_METHODS) fees[method] = feeCents(card[method], rateOn(input.feeRates, method, day));
     feesByDay.set(day, fees);
     const feesCents = fees.pix + fees.debito + fees.credito;
-    const expensesCents = expensesByDay.get(day) ?? 0n;
-    const fixedCents = activeFixed.reduce((sum, cost) => sum + fixedShare(cost.monthlyAmountCents, index + 1, monthDays), 0n);
+    const expensesCents = byDay.despesa.get(day) ?? 0n;
+    const fixedCents = shareOf(fixedOperating, index + 1);
+    const otherRevenueCents = (byDay.receita.get(day) ?? 0n) + shareOf(fixedRevenue, index + 1);
+    const financingCents = (byDay.financiamento.get(day) ?? 0n) + shareOf(fixedFinancing, index + 1);
     const gross = fuel.costKnown ? fuel.revenue - fuel.cost : null;
+    const profit = gross === null ? null : gross + otherRevenueCents - feesCents - expensesCents - fixedCents;
     return {
       date: day,
       liters: milliToLiters(fuel.milli),
@@ -230,7 +254,10 @@ export function profitSummary(input: {
       feesCents,
       expensesCents,
       fixedCents,
-      profitCents: gross === null ? null : gross - feesCents - expensesCents - fixedCents,
+      otherRevenueCents,
+      profitCents: profit,
+      financingCents,
+      resultCents: profit === null ? null : profit - financingCents,
       readingCount: fuel.count,
       cardReceiptsCents: card.pix + card.debito + card.credito,
       litersByProduct: Object.fromEntries(
@@ -241,7 +268,16 @@ export function profitSummary(input: {
 
   const sum = (list: DayResult[]) => {
     let milli = 0n;
-    const totals = { revenueCents: 0n, fuelCostCents: 0n, feesCents: 0n, expensesCents: 0n, fixedCents: 0n, readingCount: 0 };
+    const totals = {
+      revenueCents: 0n,
+      fuelCostCents: 0n,
+      feesCents: 0n,
+      expensesCents: 0n,
+      fixedCents: 0n,
+      otherRevenueCents: 0n,
+      financingCents: 0n,
+      readingCount: 0,
+    };
     let costKnown = true;
     for (const day of list) {
       milli += litersToMilli(day.liters);
@@ -250,17 +286,22 @@ export function profitSummary(input: {
       totals.feesCents += day.feesCents;
       totals.expensesCents += day.expensesCents;
       totals.fixedCents += day.fixedCents;
+      totals.otherRevenueCents += day.otherRevenueCents;
+      totals.financingCents += day.financingCents;
       totals.readingCount += day.readingCount;
       costKnown &&= day.costKnown;
     }
     const gross = costKnown ? totals.revenueCents - totals.fuelCostCents : null;
+    const profit =
+      gross === null ? null : gross + totals.otherRevenueCents - totals.feesCents - totals.expensesCents - totals.fixedCents;
     return {
       ...totals,
       liters: milliToLiters(milli),
       milli,
       costKnown,
       grossMarginCents: gross,
-      profitCents: gross === null ? null : gross - totals.feesCents - totals.expensesCents - totals.fixedCents,
+      profitCents: profit,
+      resultCents: profit === null ? null : profit - totals.financingCents,
     };
   };
   const completed = sum(days.slice(0, completedDays));
@@ -271,26 +312,34 @@ export function profitSummary(input: {
   let projectedLiters: string | null = null;
   let projectedRevenueCents: bigint | null = null;
   let projectedProfitCents: bigint | null = null;
+  let projectedResultCents: bigint | null = null;
   if (completedDays > 0) {
     const n = BigInt(monthDays);
     const c = BigInt(completedDays);
+    const closed = monthDates.slice(0, completedDays);
+    const datedOf = (map: Map<string, bigint>) => closed.reduce((sum, day) => sum + (map.get(day) ?? 0n), 0n);
     projectedLiters = milliToLiters((completed.milli * n) / c);
     projectedRevenueCents = (completed.revenueCents * n) / c;
-    // Variable part follows the rhythm of the closed days; fixed costs count in full.
-    projectedProfitCents =
-      completed.grossMarginCents === null
-        ? null
-        : ((completed.grossMarginCents - completed.feesCents - completed.expensesCents) * n) / c - fixedMonthCents;
+    // Variable part follows the rhythm of the closed days; fixed amounts count in full.
+    if (completed.grossMarginCents !== null) {
+      const variable = completed.grossMarginCents + datedOf(byDay.receita) - completed.feesCents - completed.expensesCents;
+      projectedProfitCents = (variable * n) / c + fixedRevenueMonthCents - fixedMonthCents;
+      projectedResultCents = projectedProfitCents - (datedOf(byDay.financiamento) * n) / c - fixedFinancingMonthCents;
+    }
   }
   const averageMilliPerDay = completedDays > 0 ? completed.milli / BigInt(completedDays) : null;
   const netPerLiter =
     completed.grossMarginCents !== null && completed.milli > 0n
       ? ((completed.grossMarginCents - completed.feesCents) * 1000n) / completed.milli
       : null;
-  const breakEvenLitersPerDay =
-    netPerLiter !== null && netPerLiter > 0n && fixedMonthCents > 0n
-      ? milliToLiters((fixedMonthCents * 1000n * 1000n) / (netPerLiter * BigInt(monthDays) * 1000n))
+  const breakEven = (monthlyCents: bigint) =>
+    netPerLiter !== null && netPerLiter > 0n && monthlyCents > 0n
+      ? milliToLiters((monthlyCents * 1000n) / (netPerLiter * BigInt(monthDays)))
       : null;
+  // Liters per day whose fuel margin pays the fixed costs (net of fixed other revenue)…
+  const breakEvenLitersPerDay = breakEven(fixedMonthCents - fixedRevenueMonthCents);
+  // …and also the monthly loan and financing installments.
+  const breakEvenWithFinancingLitersPerDay = breakEven(fixedMonthCents - fixedRevenueMonthCents + fixedFinancingMonthCents);
 
   const selected = days.find((day) => day.date === date) ?? days[days.length - 1];
   const products: ProductDay[] = productIds.map((productId) => {
@@ -331,11 +380,15 @@ export function profitSummary(input: {
       days,
       totals: totalsWithoutMilli,
       fixedMonthCents,
+      fixedFinancingMonthCents,
+      fixedRevenueMonthCents,
       expensesByCategory,
       projectedLiters,
       projectedRevenueCents,
       projectedProfitCents,
+      projectedResultCents,
       breakEvenLitersPerDay,
+      breakEvenWithFinancingLitersPerDay,
       averageLitersPerDay: averageMilliPerDay === null ? null : milliToLiters(averageMilliPerDay),
     },
     marginHistory: historyMonths.map((historyMonth) => {
@@ -419,16 +472,38 @@ export function profitInsights(input: {
         ? {
             id: "projecao",
             tone: "alerta",
-            title: `No ritmo atual o mês fecha com prejuízo de ${brl(-month.projectedProfitCents)}`,
+            title: `No ritmo atual a operação fecha o mês com prejuízo de ${brl(-month.projectedProfitCents)}`,
             detail: "A margem dos combustíveis não cobre os custos do mês. Veja abaixo as margens por produto e o ponto de equilíbrio.",
           }
         : {
             id: "projecao",
             tone: "positivo",
-            title: `No ritmo atual o mês fecha com lucro de ${brl(month.projectedProfitCents)}`,
-            detail: `Equivale a ${pct(marginPct)} do faturamento projetado, já descontados combustível, taxas, despesas e custos fixos.`,
+            title: `No ritmo atual a operação fecha o mês com lucro de ${brl(month.projectedProfitCents)}`,
+            detail: `Lucro operacional: ${pct(marginPct)} do faturamento projetado, já descontados combustível, taxas, despesas e custos fixos, antes das parcelas de empréstimos.`,
           },
     );
+  }
+
+  const financingMonth =
+    month.projectedResultCents !== null && month.projectedProfitCents !== null
+      ? month.projectedProfitCents - month.projectedResultCents
+      : 0n;
+  if (financingMonth > 0n && month.projectedProfitCents !== null && month.projectedResultCents !== null) {
+    const result = month.projectedResultCents;
+    const share = month.projectedProfitCents > 0n ? Number((financingMonth * 1000n) / month.projectedProfitCents) / 10 : null;
+    insights.push({
+      id: "financiamentos",
+      tone: result < 0n ? "alerta" : "oportunidade",
+      title:
+        result < 0n
+          ? `Empréstimos e financiamentos deixam o mês negativo em ${brl(-result)}`
+          : `Depois dos empréstimos, o mês fecha com ${brl(result)}`,
+      detail: `As parcelas somam ${brl(financingMonth)} no mês${share !== null ? `, ${pct(share)} do lucro operacional projetado` : ""}. ${
+        month.breakEvenWithFinancingLitersPerDay
+          ? `Para pagar também as parcelas com a margem atual, o posto precisa vender ${litersText(month.breakEvenWithFinancingLitersPerDay)} por dia. `
+          : ""
+      }Renegociar prazo ou taxa das dívidas tem efeito direto no resultado.`,
+    });
   }
 
   if (month.breakEvenLitersPerDay && month.averageLitersPerDay) {

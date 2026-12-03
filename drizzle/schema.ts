@@ -1245,17 +1245,6 @@ export const businessCashClosingAudits = mysqlTable(
 // fee rates keep their history by effective date.
 // ---------------------------------------------------------------------------------------------
 
-export const EXPENSE_CATEGORIES = [
-  "folha",
-  "aluguel",
-  "energia",
-  "agua",
-  "manutencao",
-  "impostos",
-  "sistemas",
-  "outros",
-] as const;
-
 /** One-off expense of a given day (e.g. a repair, cleaning supplies, a tax slip). */
 export const businessExpenses = mysqlTable(
   "business_expenses",
@@ -1264,7 +1253,8 @@ export const businessExpenses = mysqlTable(
     organizationId: int("organizationId").notNull(),
     locationId: int("locationId").notNull(),
     expenseDate: date("expenseDate", { mode: "string" }).notNull(),
-    category: mysqlEnum("category", EXPENSE_CATEGORIES).notNull(),
+    /** Key of lib/business/cost-catalog.ts (validated by the server). */
+    category: varchar("category", { length: 48 }).notNull(),
     description: varchar("description", { length: 200 }).notNull(),
     amountCents: bigint("amountCents", { mode: "bigint" }).notNull(),
     createdBy: int("createdBy").notNull(),
@@ -1292,7 +1282,8 @@ export const businessFixedCosts = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     organizationId: int("organizationId").notNull(),
     locationId: int("locationId").notNull(),
-    category: mysqlEnum("category", EXPENSE_CATEGORIES).notNull(),
+    /** Key of lib/business/cost-catalog.ts (validated by the server). */
+    category: varchar("category", { length: 48 }).notNull(),
     description: varchar("description", { length: 200 }).notNull(),
     monthlyAmountCents: bigint("monthlyAmountCents", { mode: "bigint" }).notNull(),
     /** First month (YYYY-MM) the cost counts. */

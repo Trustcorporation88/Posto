@@ -11,8 +11,8 @@ import {
   businessFuelReadings,
   businessPaymentFeeRates,
   businessUsers,
-  EXPENSE_CATEGORIES,
 } from "../../drizzle/schema";
+import { isCostCategory } from "../../lib/business/cost-catalog";
 import { localDateKey, litersToMilli, milliToLiters, trailingDates } from "../../lib/business/dashboard";
 import { coverageDays, daysInMonth, monthKey, shiftMonth } from "../../lib/business/fuel-analytics";
 import { FuelDomainError, moneyToCents } from "../../lib/business/fuel-domain";
@@ -27,6 +27,7 @@ const READERS = ["owner", "manager", "finance_viewer"];
 const WRITERS = ["owner", "manager"];
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const MONTH = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+const CATEGORY = z.string().max(48).refine(isCostCategory, "Categoria inválida.");
 
 function scope(ctx: TrpcContext) {
   if (!ctx.businessUser || !ctx.businessMembership || !ctx.businessLocation) {
@@ -301,7 +302,7 @@ export const costsRouter = router({
   addFixedCost: writeProcedure
     .input(
       z.object({
-        category: z.enum(EXPENSE_CATEGORIES),
+        category: CATEGORY,
         description: z.string().trim().min(3).max(200),
         monthlyAmount: z.string().max(32),
         startMonth: MONTH,
@@ -353,7 +354,7 @@ export const costsRouter = router({
     .input(
       z.object({
         date: DATE,
-        category: z.enum(EXPENSE_CATEGORIES),
+        category: CATEGORY,
         description: z.string().trim().min(3).max(200),
         amount: z.string().max(32),
       }),

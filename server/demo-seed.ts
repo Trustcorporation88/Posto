@@ -8,7 +8,8 @@
  */
 import { randomUUID } from "node:crypto";
 import { like } from "drizzle-orm";
-import { businessExpenses, businessFixedCosts, businessPaymentFeeRates, businessUsers, EXPENSE_CATEGORIES } from "../drizzle/schema";
+import { businessExpenses, businessFixedCosts, businessPaymentFeeRates, businessUsers } from "../drizzle/schema";
+import { loadDemoProfile } from "./demo-profile";
 import { DEMO_ACCOUNTS, DEMO_EMAIL_DOMAIN, DEMO_PASSWORD } from "../shared/demo";
 import { hashPassword } from "./auth/security";
 import { getDb } from "./db";
@@ -32,6 +33,10 @@ import {
 const FUEL_DAYS = 365;
 /** Monthly demand profile (January first): weaker February, stronger December. */
 const SEASON = [0.94, 0.88, 0.97, 0.98, 1.0, 0.97, 1.04, 1.02, 0.99, 1.01, 1.03, 1.12];
+/** Average day factor over a week (Fri 1,08 · Sat 1,05 · Sun 0,65) and over the year. */
+const WEEK_MEAN = (4 + 1.08 + 1.05 + 0.65) / 7;
+const SEASON_MEAN = SEASON.reduce((a, b) => a + b, 0) / SEASON.length;
+const DAYS_PER_MONTH = 365.25 / 12;
 const CASH_DAYS = 45;
 const DOMAIN = DEMO_EMAIL_DOMAIN;
 
@@ -93,6 +98,8 @@ export async function seedDemo(log: Log = console.log) {
     throw new Error("Este banco já tem uma empresa. A demonstração só é criada em banco vazio.");
   }
   const password = DEMO_PASSWORD;
+  const profile = loadDemoProfile();
+  log(`Perfil: ${profile.source}`);
   const now = new Date();
   const today = localDate(now);
 
@@ -128,14 +135,24 @@ export async function seedDemo(log: Log = console.log) {
 
   // Station structure -----------------------------------------------------------------------
   const manager = fuelScope(people.manager);
-  // Prices and costs in cents per liter at the start of the history; both drift month to month.
-  const products = [
-    { code: "GC", name: "Gasolina comum", price: 609, cost: 541, capacity: 30_000, start: 24_000, daily: 3_200 },
-    { code: "ET", name: "Etanol hidratado", price: 419, cost: 362, capacity: 20_000, start: 15_000, daily: 1_700 },
-    { code: "S10", name: "Diesel S10", price: 589, cost: 523, capacity: 20_000, start: 14_000, daily: 1_800 },
-  ];
+  // Volumes, prices and margins come from the profile; prices and margins drift month to month
+  // around those averages, so the yearly figures stay on the profile.
+  const products = profile.products.map((product) => {
+    const daily = product.litersMonth / DAYS_PER_MONTH;
+    const capacity = Math.max(20_000, Math.ceil((daily * 9) / 5_000) * 5_000);
+    return {
+      code: product.code,
+      name: product.name,
+      price: product.priceCents,
+      margin: product.marginCents,
+      capacity,
+      start: Math.round(capacity * 0.7),
+      daily: daily / (WEEK_MEAN * SEASON_MEAN),
+      load: Math.round((capacity * 0.5) / 1_000) * 1_000,
+    };
+  });
   const prices = products.map((product) => product.price);
-  const costs = products.map((product) => product.cost);
+  const costs = products.map((product) => product.price - product.margin);
   const tanks: { id: number; productIndex: number; theoretical: bigint }[] = [];
   const productIds: number[] = [];
   for (const [index, product] of products.entries()) {
@@ -222,7 +239,7 @@ export async function seedDemo(log: Log = console.log) {
     const schedule = scheduleFor(date);
     const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
     const season = SEASON[Number(date.slice(5, 7)) - 1];
-    const growth = 0.94 + 0.06 * (day / FUEL_DAYS);
+    const growth = 1;
     const weekdayFactor = weekday === 5 ? 1.08 : weekday === 6 ? 1.05 : 1;
 
     // Weekly physical measurement on Mondays, before the station opens.
@@ -252,8 +269,8 @@ export async function seedDemo(log: Log = console.log) {
       // which is the boundary of every nozzle, so no interval crosses two prices.
       if (day > 0 && date.endsWith("-01") && shift.id === "turno-1") {
         for (const index of products.keys()) {
-          prices[index] = Math.round(prices[index] * between(0.985, 1.03));
-          costs[index] = Math.round(prices[index] * between(0.865, 0.895));
+          prices[index] = Math.round(products[index].price * between(0.975, 1.025));
+          costs[index] = prices[index] - Math.round(products[index].margin * between(0.9, 1.1));
           await createFuelPrice(manager, {
             productId: productIds[index],
             price: money(prices[index]),
@@ -284,7 +301,7 @@ export async function seedDemo(log: Log = console.log) {
         const capacity = BigInt(products[index].capacity) * 1000n;
         if (tank.theoretical * 10n < capacity * 4n) {
           const room = Number((capacity - tank.theoretical) / 1000n);
-          const load = Math.min(room - 500, index === 0 ? 15_000 : 10_000);
+          const load = Math.min(room - 500, products[index].load);
           if (load > 1_000) await receive(index, load, addMinutes(end, 20 + index));
         }
       }
@@ -296,55 +313,40 @@ export async function seedDemo(log: Log = console.log) {
   const database = await getDb();
   if (!database) throw new Error("SERVICE_UNAVAILABLE");
   const scopeIds = { organizationId, locationId, createdBy: people.owner };
-  await database.insert(businessPaymentFeeRates).values([
-    { ...scopeIds, paymentMethod: "pix", basisPoints: 49, effectiveFrom: firstDay },
-    { ...scopeIds, paymentMethod: "debito", basisPoints: 119, effectiveFrom: firstDay },
-    { ...scopeIds, paymentMethod: "credito", basisPoints: 279, effectiveFrom: firstDay },
-    // Renegotiated with the acquirer three months ago.
-    { ...scopeIds, paymentMethod: "credito", basisPoints: 259, effectiveFrom: shiftDate(today, -90) },
-  ]);
-  const startMonth = firstDay.slice(0, 7);
-  const fixed: [(typeof EXPENSE_CATEGORIES)[number], string, number][] = [
-    ["folha", "Salários e encargos da equipe (7 pessoas)", 4_850_000],
-    ["aluguel", "Aluguel do terreno", 1_200_000],
-    ["energia", "Energia elétrica", 620_000],
-    ["agua", "Água e esgoto", 85_000],
-    ["sistemas", "Sistemas, internet e telefone", 160_000],
-    ["outros", "Contabilidade", 220_000],
-    ["impostos", "Impostos e taxas mensais (estimativa DEMO)", 1_350_000],
-    ["manutencao", "Contrato de manutenção das bombas", 180_000],
-  ];
-  await database.insert(businessFixedCosts).values(
-    fixed.map(([category, description, amount]) => ({
+  await database.insert(businessPaymentFeeRates).values(
+    (["pix", "debito", "credito"] as const).map((paymentMethod) => ({
       ...scopeIds,
-      category,
-      description,
-      monthlyAmountCents: BigInt(amount),
+      paymentMethod,
+      basisPoints: profile.feeBasisPoints[paymentMethod],
+      effectiveFrom: firstDay,
+    })),
+  );
+  const startMonth = firstDay.slice(0, 7);
+  // Recurring lines of the DRE (and other revenue) as monthly fixed amounts spread per day.
+  const fixed = [...profile.otherRevenue, ...profile.fixed];
+  await database.insert(businessFixedCosts).values(
+    fixed.map((line) => ({
+      ...scopeIds,
+      category: line.category,
+      description: line.description,
+      monthlyAmountCents: BigInt(line.monthlyCents),
       startMonth,
     })),
   );
-  const expenses: { expenseDate: string; category: "outros" | "manutencao"; description: string; amountCents: bigint }[] = [];
+  // Occasional lines (férias, IBAMA, CSLL, IRPJ, seguros…) as a dated expense on the 15th of each
+  // month with the monthly average, so every month carries its share.
+  const expenses: { expenseDate: string; category: string; description: string; amountCents: bigint }[] = [];
   for (let day = 0; day <= FUEL_DAYS; day += 1) {
     const date = shiftDate(firstDay, day);
     if (date > today) break;
-    const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-    if (weekday === 1) {
-      expenses.push({ expenseDate: date, category: "outros", description: "Material de limpeza e copa", amountCents: BigInt(int(150, 280) * 100) });
-    }
-    if (random() < 0.06) {
-      expenses.push({
-        expenseDate: date,
-        category: "manutencao",
-        description: ["Troca de filtro da bomba", "Reparo no compressor de ar", "Manutenção da iluminação da pista", "Conserto de mangueira"][int(0, 3)],
-        amountCents: BigInt(int(300, 2_200) * 100),
-      });
-    }
-    if (date.endsWith("-10") && Number(date.slice(5, 7)) % 3 === 0) {
-      expenses.push({ expenseDate: date, category: "outros", description: "Uniformes e EPI", amountCents: BigInt(int(600, 900) * 100) });
+    if (!date.endsWith("-15")) continue;
+    for (const line of profile.occasional) {
+      if (line.monthlyCents <= 0) continue;
+      expenses.push({ expenseDate: date, category: line.category, description: line.description, amountCents: BigInt(line.monthlyCents) });
     }
   }
-  await database.insert(businessExpenses).values(expenses.map((expense) => ({ ...scopeIds, ...expense })));
-  log(`Custos: 4 taxas de maquininha, ${fixed.length} custos fixos e ${expenses.length} despesas avulsas.`);
+  if (expenses.length) await database.insert(businessExpenses).values(expenses.map((expense) => ({ ...scopeIds, ...expense })));
+  log(`Custos: ${fixed.length} lançamentos mensais fixos e ${expenses.length} despesas avulsas.`);
 
   // Cash: last CASH_DAYS days, every shift opened, moved and closed ---------------------------
   const cashier = await cashScope(people.cashier);
@@ -380,11 +382,12 @@ export async function seedDemo(log: Log = console.log) {
       const key = `${date}|${shift.id}`;
       const elapsed = current ? Math.max(0, (now.getTime() - shiftStart.getTime()) / (shiftEnd.getTime() - shiftStart.getTime())) : 1;
       const base = shiftRevenue.get(key) ?? (shiftRevenue.get(`${shiftDate(date, -1)}|${shift.id}`) ?? 0) * elapsed;
+      const share = profile.cashMix;
       const mix: ["dinheiro" | "pix" | "debito" | "credito", number, number][] = [
-        ["dinheiro", 0.14, 3],
-        ["pix", 0.38, 3],
-        ["debito", 0.24, 2],
-        ["credito", 0.24, 2],
+        ["dinheiro", share.dinheiro, 3],
+        ["pix", share.pix, 1],
+        ["debito", share.debito, 2],
+        ["credito", share.credito, 2],
       ];
       const receipts: { method: "dinheiro" | "pix" | "debito" | "credito"; amount: number; previous: boolean }[] = [];
       for (const [method, share, parts] of mix) {
@@ -396,7 +399,9 @@ export async function seedDemo(log: Log = console.log) {
           if (amount > 0) receipts.push({ method, amount, previous: false });
         }
       }
-      if (random() < 0.15) receipts.push({ method: "pix", amount: int(80, 600) * 100, previous: true });
+      // Sales "a prazo" are not received in the shift; customers settle older notes instead.
+      const settled = Math.round(base * share.aPrazo * between(0.7, 1.3));
+      if (settled > 0) receipts.push({ method: random() < 0.5 ? "pix" : "dinheiro", amount: settled, previous: true });
       for (let index = receipts.length - 1; index > 0; index -= 1) {
         const swap = Math.floor(random() * (index + 1));
         [receipts[index], receipts[swap]] = [receipts[swap], receipts[index]];
@@ -420,7 +425,8 @@ export async function seedDemo(log: Log = console.log) {
           description: receipt.previous
             ? "Quitação de conta de cliente (DEMO)"
             : `Vendas de combustível · lote ${index + 1} (DEMO)`,
-          reference: receipt.method === "dinheiro" ? "" : receipt.previous ? `Nota ${int(1_000, 9_999)}` : `Lote NSU ${nsu++}`,
+          // Settling a previous account always needs the note number, even in cash.
+          reference: receipt.previous ? `Nota ${int(1_000, 9_999)}` : receipt.method === "dinheiro" ? "" : `Lote NSU ${nsu++}`,
           counterparty: "",
         });
         revision = result.revision;

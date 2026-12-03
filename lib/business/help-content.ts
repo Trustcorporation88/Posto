@@ -94,10 +94,13 @@ export const HELP_SECTIONS: HelpSection[] = [
           ["Venda de combustível", "Litros pelas leituras de encerrante × preço vigente."],
           ["− Custo do combustível", "Custo médio das cargas recebidas, no momento da venda."],
           ["= Margem bruta", "Quanto sobra do combustível antes dos demais custos."],
-          ["− Taxas de Pix e cartão", "Taxa cadastrada em Despesas × recebimentos eletrônicos do caixa no dia."],
-          ["− Despesas do dia", "Lançamentos avulsos com a data do dia, em Despesas."],
-          ["− Custos fixos", "Cada custo fixo mensal dividido pelos dias do mês."],
-          ["= Lucro do dia", "Resultado operacional do dia."],
+          ["+ Outras receitas", "Vendas de lubrificantes e bonificações lançadas em Despesas e receitas."],
+          ["− Taxas de Pix e cartão", "Taxa cadastrada × recebimentos eletrônicos do caixa no dia."],
+          ["− Despesas avulsas", "Linhas lançadas com data: férias, impostos trimestrais, manutenções."],
+          ["− Despesas fixas", "Linhas mensais (salários, GPS, CPFL, Ipiranga Imobiliária…) divididas pelos dias do mês."],
+          ["= Lucro operacional", "Quanto a operação do posto gera."],
+          ["− Empréstimos e financiamentos", "Parcelas BB, Sicredi, Itaú, CEF, Ipiranga/Nexoos."],
+          ["= Resultado do dia", "O mesmo critério do resultado do exercício no DRE."],
         ],
       },
       {
@@ -105,7 +108,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         title: "O que mais aparece",
         items: [
           "Combustíveis no dia: litros, venda e margem por litro de cada produto, comparada com a média do mês e dos últimos 12 meses.",
-          "Mês: lucro acumulado, lucro projetado, volume acumulado e volume estimado do mês, mais o ponto de equilíbrio (litros por dia que pagam os custos fixos).",
+          "Mês: lucro operacional e resultado até ontem e projetados, volume até ontem e estimado do mês, ponto de equilíbrio sem e com as parcelas de empréstimos.",
           "Gráficos: lucro por dia, volume diário por combustível e margem por litro nos últimos 12 meses.",
           "Estratégias de melhoria: alertas e oportunidades calculados com os seus números, como queda de margem, dia fraco da semana, peso das taxas e estoque curto.",
           "Use Dia anterior e Próximo dia para ver o resultado de qualquer dia.",
@@ -119,8 +122,8 @@ export const HELP_SECTIONS: HelpSection[] = [
   },
   {
     id: "despesas",
-    title: "Despesas e taxas",
-    summary: "Cadastre o que entra no cálculo do lucro.",
+    title: "Despesas e receitas (DRE)",
+    summary: "As mesmas linhas do seu DRE, por grupo.",
     icon: "file-text",
     roles: ["owner", "manager", "finance_viewer"],
     blocks: [
@@ -129,14 +132,15 @@ export const HELP_SECTIONS: HelpSection[] = [
         title: "Configuração (uma vez)",
         items: [
           "Taxas das maquininhas: informe a taxa de Pix, débito e crédito do seu contrato. Se mudar, informe a nova com a data em que passa a valer; os dias anteriores mantêm a taxa antiga.",
-          "Custos fixos mensais: folha e encargos, aluguel, energia, água, sistemas, contador e impostos mensais. Cada um é dividido pelos dias do mês.",
+          "Lançamentos mensais fixos: escolha o grupo (Pessoal, Fornecedores, Impostos, Diversos, Banco, Ipiranga, Empréstimos e financiamentos, Outras receitas) e a linha. Cada valor é dividido pelos dias do mês.",
+          "Compras de combustível da Ipiranga não entram aqui: elas são lançadas em Receber combustível e viram o custo de cada venda.",
         ],
       },
       {
         kind: "list",
         title: "No dia a dia",
         items: [
-          "Lance as despesas avulsas com a data em que ocorreram: manutenção, material de limpeza, uniformes, guias de impostos.",
+          "Lance as linhas que não se repetem todo mês com a data em que ocorreram: férias, rescisão, CSLL e IRPJ trimestrais, IBAMA, seguros.",
           "Lançou errado? Use Cancelar lançamento com o motivo. O registro continua no histórico e sai do lucro.",
           "Um custo fixo parou de existir? Use Encerrar este custo: ele deixa de contar a partir do mês seguinte.",
         ],
