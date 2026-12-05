@@ -10,11 +10,13 @@ import {
   businessExpenses,
   businessFixedCosts,
   businessFuelReadings,
+  businessKpiTargets,
   businessPaymentFeeRates,
   businessUsers,
 } from "../../drizzle/schema";
 import { isCostCategory } from "../../lib/business/cost-catalog";
 import { accountResults, isAccountKey, totalResult } from "../../lib/business/accounts";
+import { isKpiKey, kpiResults, parseKpiValue, targetsFor } from "../../lib/business/kpis";
 import { localDateKey, litersToMilli, milliToLiters, trailingDates } from "../../lib/business/dashboard";
 import { coverageDays, daysInMonth, monthKey, shiftMonth } from "../../lib/business/fuel-analytics";
 import { FuelDomainError, moneyToCents } from "../../lib/business/fuel-domain";
@@ -115,7 +117,7 @@ export const profitRouter = router({
     const monthEnd = `${month}-${String(daysInMonth(month)).padStart(2, "0")}`;
     const sevenDaysAgo = new Date(Date.now() - 7 * 86_400_000);
 
-    const [snapshot, fuelRows, receipts, feeRates, expenses, fixedCosts, differences, accountRows] = await Promise.all([
+    const [snapshot, fuelRows, receipts, feeRates, expenses, fixedCosts, differences, accountRows, kpiRows] = await Promise.all([
       getFuelDashboard(s, { fromDate: today, toDate: today }, s.timeZone).catch((error: unknown) => {
         if (error instanceof FuelServiceError) throw new TRPCError({ code: error.code, message: error.message });
         throw error;
@@ -186,6 +188,10 @@ export const profitRouter = router({
         })
         .from(businessAccountMonths)
         .where(and(where(s, businessAccountMonths), eq(businessAccountMonths.month, month))),
+      database
+        .select({ id: businessKpiTargets.id, kpi: businessKpiTargets.kpi, value: businessKpiTargets.value, effectiveMonth: businessKpiTargets.effectiveMonth })
+        .from(businessKpiTargets)
+        .where(and(where(s, businessKpiTargets), lte(businessKpiTargets.effectiveMonth, month))),
     ]);
 
     const products = snapshot.products.map((product) => ({
@@ -240,6 +246,20 @@ export const profitRouter = router({
       financingCents: summary.month.totals.financingCents,
       accounts,
     });
+    const t = summary.month.totals;
+    const kpis = kpiResults(
+      {
+        countedDays: summary.month.completedDays,
+        daysInMonth: summary.month.daysInMonth,
+        liters: litersToMilli(t.liters),
+        grossMarginCents: t.grossMarginCents,
+        postoProfitCents: t.profitCents,
+        postoCostsCents: t.fixedCents + t.expensesCents + t.feesCents,
+        totalProfitCents: total.operatingProfitCents,
+        totalResultCents: total.resultCents,
+      },
+      targetsFor(kpiRows, month),
+    );
     return {
       ...summary,
       products: summary.products.map((p, i) => ({ ...p, ...products[i] })),
@@ -247,6 +267,7 @@ export const profitRouter = router({
       insights,
       accounts,
       total,
+      kpis,
       canEdit: WRITERS.includes(s.role),
     };
   }),
@@ -400,6 +421,25 @@ export const costsRouter = router({
         ]);
         return { id: row.id };
       });
+    }),
+
+  /** Target of a KPI from `fromMonth` on; earlier months keep their target. */
+  setKpiTarget: writeProcedure
+    .input(z.object({ kpi: z.string().max(32).refine(isKpiKey, "Indicador inválido."), value: z.string().max(32), fromMonth: MONTH }))
+    .mutation(async ({ ctx, input }) => {
+      const s = scope(ctx);
+      let value: bigint;
+      try {
+        value = parseKpiValue(input.kpi, input.value);
+      } catch (error) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Meta inválida." });
+      }
+      const [row] = await (await db())
+        .insert(businessKpiTargets)
+        .values({ organizationId: s.organizationId, locationId: s.locationId, kpi: input.kpi, value, effectiveMonth: input.fromMonth, createdBy: s.actorId })
+        .$returningId();
+      await audit(s, "kpi.target.set", row.id);
+      return { id: row.id };
     }),
 
   /** Sales and product cost of a separate account for a closed month (a correction is a new entry). */

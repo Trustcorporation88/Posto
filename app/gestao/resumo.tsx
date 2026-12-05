@@ -3,13 +3,14 @@ import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "r
 import { useRouter } from "expo-router";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@/server/routers";
-import { Body, Button, C, Card, F, Field, Icon, Label, Notice, SectionTitle } from "@/components/sobra/ui";
+import { Body, Button, C, Card, Chip, F, Field, Icon, Label, Notice, SectionTitle } from "@/components/sobra/ui";
 import { GestaoShell, useMe } from "@/components/sobra/gestao/gestao-shell";
 import { Metric, SERIES_COLORS } from "@/components/sobra/gestao/dashboard-charts";
 import { formatCents, formatMilliLiters } from "@/lib/business/fuel-domain";
 import { litersToMilli } from "@/lib/business/dashboard";
 import { FEE_METHOD_LABELS } from "@/lib/business/cost-labels";
 import { COST_GROUPS, costLabel } from "@/lib/business/cost-catalog";
+import { formatKpiValue, kpiInput } from "@/lib/business/kpis";
 import { trpc } from "@/lib/trpc";
 
 type Summary = inferRouterOutputs<AppRouter>["profit"]["summary"];
@@ -53,7 +54,7 @@ export default function Resumo() {
   const data = query.data;
   const fixed = trpc.costs.overview.useQuery({ month }, { enabled: allowed });
   return (
-    <GestaoShell title="Resumo" subtitle="O mês inteiro em uma tela: combustíveis, outras vendas, custos, empréstimos e resultado">
+    <GestaoShell title="Resumo geral" subtitle="O mês inteiro em uma tela: contas, KPIs, rubricas do DRE e resultado. Toque para abrir e alterar.">
       {!session.data ? null : !allowed ? (
         <Notice>O resumo financeiro é visto pelo proprietário, pelo gerente e pela consulta financeira.</Notice>
       ) : (
@@ -66,13 +67,18 @@ export default function Resumo() {
             </Card>
           ) : query.error || !data ? (
             <Notice warning>Não foi possível montar o resumo. Verifique a conexão e tente de novo.</Notice>
-          ) : data.products.length === 0 ? (
-            <Notice>Cadastre os combustíveis e registre as leituras de encerrante para ver o resumo.</Notice>
           ) : (
             <>
+              {data.products.length === 0 ? (
+                <Notice>
+                  Ainda não há combustíveis cadastrados: a parte do combustível aparece depois do cadastro e das leituras de encerrante, em
+                  Combustíveis. As contas, as metas e as rubricas já podem ser lançadas aqui.
+                </Notice>
+              ) : null}
               <Headline data={data} />
+              <Kpis data={data} month={month} />
               <Accounts data={data} month={month} />
-              <Fuels data={data} />
+              {data.products.length > 0 ? <Fuels data={data} /> : null}
               <Statement data={data} month={month} fixedCosts={fixed.data?.fixedCosts ?? []} />
               <Indicators data={data} />
               <Body size={11}>
@@ -163,6 +169,98 @@ function Headline({ data }: { data: Summary }) {
           value={wholeLiters(litersToMilli(month.projectedLiters))}
           detail={month.projectedRevenueCents === null ? undefined : `Faturamento estimado ${formatCents(month.projectedRevenueCents)}`}
         />
+      )}
+    </View>
+  );
+}
+
+const STATUS = {
+  atingida: { label: "Meta atingida", color: C.green, background: C.lime },
+  perto: { label: "Perto da meta", color: "#9A6A12", background: "#FBF3E2" },
+  fora: { label: "Fora da meta", color: C.orange, background: C.orangeBg },
+  "sem-meta": { label: "Sem meta", color: C.muted, background: C.light },
+  "sem-dados": { label: "Sem dados no mês", color: C.muted, background: C.light },
+} as const;
+
+function Kpis({ data, month }: { data: Summary; month: string }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const prorated = !data.month.closed && data.month.completedDays > 0;
+  return (
+    <View style={{ gap: 12 }}>
+      <SectionTitle title="KPIs e metas" eyebrow={prorated ? `METAS DO MÊS PROPORCIONAIS A ${data.month.completedDays} DE ${data.month.daysInMonth} DIAS` : "REALIZADO CONTRA A META"} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+        {data.kpis.map((kpi) => {
+          const status = STATUS[kpi.status];
+          const actual = toBig(kpi.actual);
+          const target = toBig(kpi.target);
+          const full = toBig(kpi.fullTarget);
+          return (
+            <View key={kpi.key} style={{ flexGrow: 1, flexBasis: 260, backgroundColor: status.background, borderRadius: 16, padding: 16, gap: 6 }}>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+                <Text style={{ color: C.muted, fontFamily: F.bold, fontSize: 10, letterSpacing: 0.6 }}>{kpi.label.toUpperCase()}</Text>
+                <Text style={{ color: status.color, fontFamily: F.bold, fontSize: 10 }}>{status.label.toUpperCase()}</Text>
+              </View>
+              <Text style={{ color: C.ink, fontFamily: F.heading, fontSize: 22 }}>{actual === null ? "—" : formatKpiValue(kpi.key, actual)}</Text>
+              <Text style={{ color: C.ink, fontFamily: F.regular, fontSize: 12 }}>
+                {target === null
+                  ? "Nenhuma meta definida"
+                  : `${kpi.better === "menor" ? "Teto" : "Meta"} ${formatKpiValue(kpi.key, target)}${full !== null && full !== target ? ` (mês: ${formatKpiValue(kpi.key, full)})` : ""}${kpi.attainment !== null ? ` · ${(kpi.attainment / 10).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%` : ""}`}
+              </Text>
+              {kpi.attainment !== null ? (
+                <View style={{ height: 6, borderRadius: 3, backgroundColor: "rgba(0,0,0,0.08)", overflow: "hidden" }}>
+                  <View style={{ width: `${Math.max(0, Math.min(100, kpi.attainment / 10))}%`, height: 6, backgroundColor: status.color }} />
+                </View>
+              ) : null}
+              <Text style={{ color: C.muted, fontFamily: F.regular, fontSize: 11 }}>{kpi.help}</Text>
+              {data.canEdit && editing !== kpi.key ? (
+                <Pressable accessibilityRole="button" onPress={() => setEditing(kpi.key)}>
+                  <Text style={{ color: C.green, fontFamily: F.bold, fontSize: 12, textDecorationLine: "underline" }}>{full === null ? "Definir meta" : "Alterar meta"}</Text>
+                </Pressable>
+              ) : null}
+              {editing === kpi.key ? <KpiEditor kpi={kpi.key} label={kpi.label} current={full} month={month} onDone={() => setEditing(null)} /> : null}
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+function KpiEditor(props: { kpi: string; label: string; current: bigint | null; month: string; onDone: () => void }) {
+  const refresh = useRefresh();
+  const [value, setValue] = useState(props.current === null ? "" : kpiInput(props.kpi, props.current));
+  const [review, setReview] = useState(false);
+  const [error, setError] = useState("");
+  const save = trpc.costs.setKpiTarget.useMutation({
+    onSuccess: async () => {
+      await refresh();
+      props.onDone();
+    },
+    onError: (e) => setError(e.message),
+  });
+  const unit = props.kpi === "litros_dia" ? "litros por dia" : props.kpi.endsWith("_litro") ? "R$ por litro" : "R$ no mês";
+  return (
+    <View style={{ gap: 8, paddingTop: 4 }}>
+      {review ? (
+        <Review
+          text={`${props.label}: meta de ${value} (${unit}) a partir de ${shortMonth(props.month)}.`}
+          pending={save.isPending}
+          error={error}
+          onConfirm={() => save.mutate({ kpi: props.kpi, value, fromMonth: props.month })}
+          onBack={() => setReview(false)}
+        />
+      ) : (
+        <>
+          <Field label={`Meta (${unit}), a partir de ${shortMonth(props.month)}`} value={value} onChangeText={setValue} keyboardType="decimal-pad" />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button compact disabled={!value.trim()} onPress={() => { setError(""); setReview(true); }}>
+              Revisar
+            </Button>
+            <Button compact variant="ghost" onPress={props.onDone}>
+              Cancelar
+            </Button>
+          </View>
+        </>
       )}
     </View>
   );
@@ -466,11 +564,11 @@ function Statement({ data, month, fixedCosts }: { data: Summary; month: string; 
         fixed: active.filter((cost) => cost.category === item.key),
       }))
       .filter((item) => item.value > 0n || item.fixed.length > 0);
-    return { ...group, items, total: items.reduce((sum, item) => sum + item.value, 0n) };
+    return { ...group, catalog: group.items, items, total: items.reduce((sum, item) => sum + item.value, 0n) };
   });
   const unknown = lines.filter((line) => !known.has(line.category) && line.value > 0n);
   const fees = (Object.keys(FEE_METHOD_LABELS) as (keyof typeof FEE_METHOD_LABELS)[]).filter((method) => BigInt(data.month.feesByMethod[method]) > 0n);
-  const shown = (kind: string) => groups.filter((group) => group.kind === kind && group.items.length > 0);
+  const shown = (kind: string) => groups.filter((group) => group.kind === kind && (group.items.length > 0 || data.canEdit));
   return (
     <View style={{ gap: 12 }}>
       <SectionTitle title="Demonstrativo do posto" eyebrow="RUBRICAS DO DRE · TOQUE PARA ABRIR" />
@@ -479,7 +577,7 @@ function Statement({ data, month, fixedCosts }: { data: Summary; month: string; 
         <Row label="Custo do combustível vendido" value={cents(t.costKnown ? t.fuelCostCents : null)} minus detail="Custo médio das cargas recebidas" />
         <Row label="Margem bruta do combustível" value={cents(t.grossMarginCents)} strong />
         {shown("receita").map((group) => (
-          <Group key={group.id} label={`+ ${group.label}`} total={group.total} items={group.items} month={month} canEdit={data.canEdit} />
+          <Group key={group.id} label={`+ ${group.label}`} total={group.total} items={group.items} catalog={group.catalog} month={month} canEdit={data.canEdit} />
         ))}
         {t.feesCents > 0n ? (
           <>
@@ -490,14 +588,14 @@ function Statement({ data, month, fixedCosts }: { data: Summary; month: string; 
           </>
         ) : null}
         {shown("despesa").map((group) => (
-          <Group key={group.id} label={group.label} total={group.total} items={group.items} month={month} canEdit={data.canEdit} minus share={pct(group.total, t.revenueCents)} />
+          <Group key={group.id} label={group.label} total={group.total} items={group.items} catalog={group.catalog} month={month} canEdit={data.canEdit} minus share={pct(group.total, t.revenueCents)} />
         ))}
         {unknown.map((line) => (
           <Row key={line.category} label={costLabel(line.category)} value={formatCents(line.value)} minus />
         ))}
         <Row label="Lucro operacional do posto" value={cents(t.profitCents)} strong />
         {shown("financiamento").map((group) => (
-          <Group key={group.id} label="Empréstimos e juros (todos os bancos)" total={group.total} items={group.items} month={month} canEdit={data.canEdit} minus />
+          <Group key={group.id} label="Empréstimos e juros (todos os bancos)" total={group.total} items={group.items} catalog={group.catalog} month={month} canEdit={data.canEdit} minus />
         ))}
         <Row label={data.month.closed ? "Resultado do posto no mês" : "Resultado do posto até ontem"} value={cents(t.resultCents)} strong />
       </Card>
@@ -515,8 +613,18 @@ function Statement({ data, month, fixedCosts }: { data: Summary; month: string; 
 
 type GroupItem = { key: string; label: string; value: bigint; fixed: FixedCost[] };
 
-function Group(props: { label: string; total: bigint; items: GroupItem[]; month: string; canEdit: boolean; minus?: boolean; share?: string }) {
+function Group(props: {
+  label: string;
+  total: bigint;
+  items: GroupItem[];
+  catalog: readonly { key: string; label: string }[];
+  month: string;
+  canEdit: boolean;
+  minus?: boolean;
+  share?: string;
+}) {
   const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
   return (
     <View style={{ borderTopWidth: 1, borderTopColor: C.line }}>
       <Pressable
@@ -543,6 +651,13 @@ function Group(props: { label: string; total: bigint; items: GroupItem[]; month:
           {props.items.map((item) => (
             <GroupLine key={item.key} item={item} month={props.month} canEdit={props.canEdit} />
           ))}
+          {props.items.length === 0 ? <Body size={12}>Nenhuma linha neste mês.</Body> : null}
+          {props.canEdit && !adding ? (
+            <Pressable accessibilityRole="button" onPress={() => setAdding(true)} style={{ paddingVertical: 6 }}>
+              <Text style={{ color: C.green, fontFamily: F.bold, fontSize: 12 }}>+ Adicionar linha</Text>
+            </Pressable>
+          ) : null}
+          {adding ? <AddLine catalog={props.catalog} month={props.month} onDone={() => setAdding(false)} /> : null}
         </View>
       ) : null}
     </View>
@@ -582,6 +697,63 @@ function GroupLine({ item, month, canEdit }: { item: GroupItem; month: string; c
       {editing !== null ? (
         <FixedEditor cost={item.fixed.find((cost) => cost.id === editing)!} month={month} onDone={() => setEditing(null)} />
       ) : null}
+    </View>
+  );
+}
+
+function AddLine({ catalog, month, onDone }: { catalog: readonly { key: string; label: string }[]; month: string; onDone: () => void }) {
+  const refresh = useRefresh();
+  const [category, setCategory] = useState(catalog[0]?.key ?? "");
+  const [description, setDescription] = useState(catalog[0]?.label ?? "");
+  const [amount, setAmount] = useState("");
+  const [review, setReview] = useState(false);
+  const [error, setError] = useState("");
+  const save = trpc.costs.addFixedCost.useMutation({
+    onSuccess: async () => {
+      await refresh();
+      onDone();
+    },
+    onError: (e) => setError(e.message),
+  });
+  return (
+    <View style={{ gap: 10, paddingVertical: 8 }}>
+      {review ? (
+        <Review
+          text={`Nova linha mensal: ${description}, R$ ${amount} por mês a partir de ${shortMonth(month)}.`}
+          pending={save.isPending}
+          error={error}
+          onConfirm={() => save.mutate({ category, description, monthlyAmount: amount, startMonth: month })}
+          onBack={() => setReview(false)}
+        />
+      ) : (
+        <>
+          <Label>LINHA</Label>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {catalog.map((item) => (
+              <Chip
+                key={item.key}
+                selected={category === item.key}
+                onPress={() => {
+                  setCategory(item.key);
+                  setDescription(item.label);
+                }}
+              >
+                {item.label}
+              </Chip>
+            ))}
+          </View>
+          <Field label="Descrição" value={description} onChangeText={setDescription} />
+          <Field label={`Valor mensal (R$), a partir de ${shortMonth(month)}`} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="Ex.: 12710,44" />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button compact disabled={!amount.trim() || description.trim().length < 3} onPress={() => { setError(""); setReview(true); }}>
+              Revisar
+            </Button>
+            <Button compact variant="ghost" onPress={onDone}>
+              Cancelar
+            </Button>
+          </View>
+        </>
+      )}
     </View>
   );
 }

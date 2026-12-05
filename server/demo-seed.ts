@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { like } from "drizzle-orm";
-import { businessAccountMonths, businessExpenses, businessFixedCosts, businessPaymentFeeRates, businessUsers } from "../drizzle/schema";
+import { businessAccountMonths, businessExpenses, businessKpiTargets, businessFixedCosts, businessPaymentFeeRates, businessUsers } from "../drizzle/schema";
 import { loadDemoProfile } from "./demo-profile";
 import { applyMovingAverageDelta, litersAtPriceToCents, type MovingAverageState } from "../lib/business/fuel-domain";
 import { DEMO_ACCOUNTS, DEMO_EMAIL_DOMAIN, DEMO_PASSWORD } from "../shared/demo";
@@ -605,6 +605,31 @@ export async function seedDemo(log: Log = console.log) {
   }
   if (accountMonths.length) await database.insert(businessAccountMonths).values(accountMonths);
   log(`Contas separadas: ${accountMonths.length} meses lançados.`);
+
+  // KPI targets from the profile's own averages, so the demo opens with every KPI judged.
+  const litersMonth = profile.products.reduce((sum, product) => sum + product.litersMonth, 0);
+  const grossMonth = profile.products.reduce((sum, product) => sum + product.litersMonth * product.marginCents, 0);
+  const isFinancing = (line: { category: string }) => line.category.startsWith("financ.");
+  const financingMonth = profile.fixed.filter(isFinancing).reduce((sum, line) => sum + line.monthlyCents, 0);
+  const postoCosts =
+    profile.fixed.filter((line) => !isFinancing(line)).reduce((sum, line) => sum + line.monthlyCents, 0) +
+    profile.occasional.reduce((sum, line) => sum + line.monthlyCents, 0);
+  const otherRevenue = profile.otherRevenue.reduce((sum, line) => sum + line.monthlyCents, 0);
+  const accountsProfit = (profile.accounts ?? []).reduce((sum, line) => sum + line.salesCents - line.costCents, 0);
+  const postoProfit = grossMonth + otherRevenue - postoCosts;
+  const round = (value: number, step: number) => Math.round(value / step) * step;
+  const targets: [string, number][] = [
+    ["lucro_total", round((postoProfit + accountsProfit) * 1.05, 100_000)],
+    ["resultado_total", round((postoProfit + accountsProfit) * 1.05 - financingMonth, 100_000)],
+    ["litros_dia", round((litersMonth / DAYS_PER_MONTH) * 1.05, 100) * 1000],
+    ["margem_litro", Math.round(grossMonth / litersMonth)],
+    ["lucro_litro", Math.round((postoProfit * 1.05) / litersMonth)],
+    ["despesas_posto", round(postoCosts, 100_000)],
+  ];
+  await database.insert(businessKpiTargets).values(
+    targets.filter(([, value]) => value > 0).map(([kpi, value]) => ({ ...scopeIds, kpi, value: BigInt(value), effectiveMonth: startMonth })),
+  );
+  log(`Metas de KPI: ${targets.length} definidas.`);
 
   // Cash: last CASH_DAYS days, every shift opened, moved and closed ---------------------------
   const cashier = await cashScope(people.cashier);
