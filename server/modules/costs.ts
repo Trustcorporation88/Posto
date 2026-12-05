@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, gte, isNull, lt, lte } from "drizzle-orm";
 import { z } from "zod";
 import {
+  businessAccountMonths,
   businessAudit,
   businessCashClosings,
   businessCashMovements,
@@ -13,6 +14,7 @@ import {
   businessUsers,
 } from "../../drizzle/schema";
 import { isCostCategory } from "../../lib/business/cost-catalog";
+import { accountResults, isAccountKey, totalResult } from "../../lib/business/accounts";
 import { localDateKey, litersToMilli, milliToLiters, trailingDates } from "../../lib/business/dashboard";
 import { coverageDays, daysInMonth, monthKey, shiftMonth } from "../../lib/business/fuel-analytics";
 import { FuelDomainError, moneyToCents } from "../../lib/business/fuel-domain";
@@ -113,7 +115,7 @@ export const profitRouter = router({
     const monthEnd = `${month}-${String(daysInMonth(month)).padStart(2, "0")}`;
     const sevenDaysAgo = new Date(Date.now() - 7 * 86_400_000);
 
-    const [snapshot, fuelRows, receipts, feeRates, expenses, fixedCosts, differences] = await Promise.all([
+    const [snapshot, fuelRows, receipts, feeRates, expenses, fixedCosts, differences, accountRows] = await Promise.all([
       getFuelDashboard(s, { fromDate: today, toDate: today }, s.timeZone).catch((error: unknown) => {
         if (error instanceof FuelServiceError) throw new TRPCError({ code: error.code, message: error.message });
         throw error;
@@ -174,6 +176,16 @@ export const profitRouter = router({
             gte(businessCashClosings.closedAt, sevenDaysAgo),
           ),
         ),
+      database
+        .select({
+          id: businessAccountMonths.id,
+          account: businessAccountMonths.account,
+          month: businessAccountMonths.month,
+          salesCents: businessAccountMonths.salesCents,
+          costCents: businessAccountMonths.costCents,
+        })
+        .from(businessAccountMonths)
+        .where(and(where(s, businessAccountMonths), eq(businessAccountMonths.month, month))),
     ]);
 
     const products = snapshot.products.map((product) => ({
@@ -222,7 +234,21 @@ export const profitRouter = router({
       hasFixedCosts: fixedCosts.length > 0,
       cashDifferencesLast7: differences.length,
     });
-    return { ...summary, products: summary.products.map((p, i) => ({ ...p, ...products[i] })), coverage, insights };
+    const accounts = accountResults(accountRows, month);
+    const total = totalResult({
+      postoProfitCents: summary.month.totals.profitCents,
+      financingCents: summary.month.totals.financingCents,
+      accounts,
+    });
+    return {
+      ...summary,
+      products: summary.products.map((p, i) => ({ ...p, ...products[i] })),
+      coverage,
+      insights,
+      accounts,
+      total,
+      canEdit: WRITERS.includes(s.role),
+    };
   }),
 });
 
@@ -323,6 +349,89 @@ export const costsRouter = router({
         })
         .$returningId();
       await audit(s, "costs.fixed.created", row.id);
+      return { id: row.id };
+    }),
+
+  /**
+   * New monthly amount from `fromMonth` on. The current line stops the month before (a line that
+   * would only start in `fromMonth` stops before its start, so it never counts) and a new line with
+   * the same category and description starts in `fromMonth`. Both stay in the history.
+   */
+  changeFixedCost: writeProcedure
+    .input(z.object({ id: z.number().int().positive(), monthlyAmount: z.string().max(32), fromMonth: MONTH }))
+    .mutation(async ({ ctx, input }) => {
+      const s = scope(ctx);
+      const amount = money(input.monthlyAmount);
+      const database = await db();
+      return database.transaction(async (tx) => {
+        const [cost] = await tx
+          .select()
+          .from(businessFixedCosts)
+          .where(and(where(s, businessFixedCosts), eq(businessFixedCosts.id, input.id)))
+          .limit(1);
+        if (!cost) throw new TRPCError({ code: "NOT_FOUND", message: "Custo fixo não encontrado." });
+        if (cost.endMonth !== null) throw new TRPCError({ code: "CONFLICT", message: "Este custo fixo já foi encerrado." });
+        if (input.fromMonth < cost.startMonth) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "O novo valor não pode valer antes do início desta linha." });
+        }
+        if (amount === cost.monthlyAmountCents) throw new TRPCError({ code: "BAD_REQUEST", message: "O valor informado é igual ao atual." });
+        const ended = await tx
+          .update(businessFixedCosts)
+          .set({ endMonth: shiftMonth(input.fromMonth, -1), endedBy: s.actorId })
+          .where(and(where(s, businessFixedCosts), eq(businessFixedCosts.id, input.id), isNull(businessFixedCosts.endMonth)));
+        if ((ended[0] as { affectedRows?: number }).affectedRows !== 1) {
+          throw new TRPCError({ code: "CONFLICT", message: "Esta linha foi alterada por outra pessoa. Atualize a tela." });
+        }
+        const [row] = await tx
+          .insert(businessFixedCosts)
+          .values({
+            organizationId: s.organizationId,
+            locationId: s.locationId,
+            category: cost.category,
+            description: cost.description,
+            monthlyAmountCents: amount,
+            startMonth: input.fromMonth,
+            createdBy: s.actorId,
+          })
+          .$returningId();
+        await tx.insert(businessAudit).values([
+          { organizationId: s.organizationId, locationId: s.locationId, actorUserId: s.actorId, event: "costs.fixed.ended", targetId: cost.id },
+          { organizationId: s.organizationId, locationId: s.locationId, actorUserId: s.actorId, event: "costs.fixed.changed", targetId: row.id },
+        ]);
+        return { id: row.id };
+      });
+    }),
+
+  /** Sales and product cost of a separate account for a closed month (a correction is a new entry). */
+  recordAccountMonth: writeProcedure
+    .input(
+      z.object({
+        account: z.string().max(32).refine(isAccountKey, "Conta inválida."),
+        month: MONTH,
+        sales: z.string().max(32),
+        cost: z.string().max(32),
+        note: z.string().trim().max(200).optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const s = scope(ctx);
+      if (input.month > monthKey(localDateKey(new Date(), s.timeZone))) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "O mês não pode ser futuro." });
+      }
+      const [row] = await (await db())
+        .insert(businessAccountMonths)
+        .values({
+          organizationId: s.organizationId,
+          locationId: s.locationId,
+          account: input.account,
+          month: input.month,
+          salesCents: money(input.sales),
+          costCents: money(input.cost),
+          note: input.note || null,
+          createdBy: s.actorId,
+        })
+        .$returningId();
+      await audit(s, "accounts.month.recorded", row.id);
       return { id: row.id };
     }),
 

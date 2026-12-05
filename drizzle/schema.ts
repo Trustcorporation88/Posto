@@ -1305,6 +1305,36 @@ export const businessFixedCosts = mysqlTable(
     foreignKey({ name: "fixed_cost_ender_fk", columns: [t.endedBy], foreignColumns: [businessUsers.id] }),
   ],
 );
+/**
+ * Monthly result of a separate account of the same station (convenience store, lubricants,
+ * Pit Stop): sales and cost of the products sold, from that account's own report. Append-only:
+ * a correction is a new row, and the latest row of an account and month is the one that counts.
+ */
+export const businessAccountMonths = mysqlTable(
+  "business_account_months",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    organizationId: int("organizationId").notNull(),
+    locationId: int("locationId").notNull(),
+    /** Key of lib/business/accounts.ts (validated by the server). */
+    account: varchar("account", { length: 32 }).notNull(),
+    month: varchar("month", { length: 7 }).notNull(),
+    salesCents: bigint("salesCents", { mode: "bigint" }).notNull(),
+    costCents: bigint("costCents", { mode: "bigint" }).notNull(),
+    note: varchar("note", { length: 200 }),
+    createdBy: int("createdBy").notNull(),
+    createdAt: timestamp("createdAt", { fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
+  },
+  (t) => [
+    index("account_month_scope_idx").on(t.organizationId, t.locationId, t.month, t.account),
+    foreignKey({
+      name: "account_month_location_fk",
+      columns: [t.organizationId, t.locationId],
+      foreignColumns: [businessLocations.organizationId, businessLocations.id],
+    }),
+    foreignKey({ name: "account_month_author_fk", columns: [t.createdBy], foreignColumns: [businessUsers.id] }),
+  ],
+);
 
 /** Card/Pix fee rate per payment method, in basis points (1,99% = 199), by effective date. */
 export const businessPaymentFeeRates = mysqlTable(

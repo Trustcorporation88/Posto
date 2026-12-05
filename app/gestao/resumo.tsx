@@ -1,17 +1,19 @@
 import React, { useState } from "react";
-import { ActivityIndicator, Text, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { useRouter } from "expo-router";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@/server/routers";
-import { Body, Button, C, Card, F, Label, Notice, SectionTitle } from "@/components/sobra/ui";
+import { Body, Button, C, Card, F, Field, Icon, Label, Notice, SectionTitle } from "@/components/sobra/ui";
 import { GestaoShell, useMe } from "@/components/sobra/gestao/gestao-shell";
 import { Metric, SERIES_COLORS } from "@/components/sobra/gestao/dashboard-charts";
 import { formatCents, formatMilliLiters } from "@/lib/business/fuel-domain";
 import { litersToMilli } from "@/lib/business/dashboard";
 import { FEE_METHOD_LABELS } from "@/lib/business/cost-labels";
-import { COST_GROUPS, costKind, costLabel } from "@/lib/business/cost-catalog";
+import { COST_GROUPS, costLabel } from "@/lib/business/cost-catalog";
 import { trpc } from "@/lib/trpc";
 
 type Summary = inferRouterOutputs<AppRouter>["profit"]["summary"];
+type FixedCost = inferRouterOutputs<AppRouter>["costs"]["overview"]["fixedCosts"][number];
 
 const PROFIT_ROLES = ["owner", "manager", "finance_viewer"];
 const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
@@ -33,6 +35,10 @@ const perLiter = (value: bigint | null, milli: bigint) => (value === null || mil
 const pct = (part: bigint | null, whole: bigint) =>
   part === null || whole <= 0n ? "—" : `${(Number((part * 1000n) / whole) / 10).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
 const negative = (value: bigint | null) => value !== null && value < 0n;
+const toBig = (value: bigint | number | string | null) => (value === null ? null : BigInt(value));
+/** Cents as the user types them: 1234567 → "12345,67". */
+const centsInput = (value: bigint) => `${value / 100n},${(value % 100n).toString().padStart(2, "0")}`;
+const shortMonth = (month: string) => `${MONTHS[Number(month.slice(5, 7)) - 1].slice(0, 3)}/${month.slice(0, 4)}`;
 
 export default function Resumo() {
   const session = useMe();
@@ -45,6 +51,7 @@ export default function Resumo() {
     { enabled: allowed, refetchInterval: 120_000, refetchOnWindowFocus: true },
   );
   const data = query.data;
+  const fixed = trpc.costs.overview.useQuery({ month }, { enabled: allowed });
   return (
     <GestaoShell title="Resumo" subtitle="O mês inteiro em uma tela: combustíveis, outras vendas, custos, empréstimos e resultado">
       {!session.data ? null : !allowed ? (
@@ -64,9 +71,9 @@ export default function Resumo() {
           ) : (
             <>
               <Headline data={data} />
-              <Businesses data={data} />
+              <Accounts data={data} month={month} />
               <Fuels data={data} />
-              <Statement data={data} />
+              <Statement data={data} month={month} fixedCosts={fixed.data?.fixedCosts ?? []} />
               <Indicators data={data} />
               <Body size={11}>
                 Valores gerenciais: venda e custo do combustível pelas leituras de encerrante e pelo custo médio das cargas; demais linhas como
@@ -117,29 +124,34 @@ function linesOf(data: Summary) {
 }
 
 function Headline({ data }: { data: Summary }) {
-  const { month } = data;
+  const { month, total } = data;
   const t = month.totals;
   const milli = litersToMilli(t.liters);
-  const sales = t.revenueCents + t.otherRevenueCents;
+  const entered = data.accounts.filter((account) => account.profitCents !== null).length;
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
       <Metric
-        label={month.closed ? "Resultado do mês" : "Resultado até ontem"}
-        value={cents(t.resultCents)}
-        tone={negative(t.resultCents) ? "warning" : "good"}
-        detail="Depois de todos os custos e das parcelas de empréstimos"
+        label="Lucro operacional total"
+        value={cents(toBig(total.operatingProfitCents))}
+        tone={negative(toBig(total.operatingProfitCents)) ? "warning" : "good"}
+        detail={entered === data.accounts.length ? "Posto, conveniência, lubrificantes e Pit Stop" : `Posto e ${entered} de ${data.accounts.length} contas lançadas`}
       />
       <Metric
-        label="Lucro operacional"
+        label={month.closed ? "Resultado total do mês" : "Resultado total até ontem"}
+        value={cents(toBig(total.resultCents))}
+        tone={negative(toBig(total.resultCents)) ? "warning" : "good"}
+        detail="Depois dos empréstimos e juros"
+      />
+      <Metric
+        label="Lucro operacional do posto"
         value={cents(t.profitCents)}
         tone={negative(t.profitCents) ? "warning" : "good"}
-        detail={`${pct(t.profitCents, sales)} das vendas · antes dos empréstimos`}
+        detail={`${pct(t.profitCents, t.revenueCents)} da venda de combustível`}
       />
-      <Metric label="Vendas totais" value={formatCents(sales)} detail={`Combustível ${formatCents(t.revenueCents)} · outras ${formatCents(t.otherRevenueCents)}`} />
       <Metric label="Litros vendidos" value={wholeLiters(milli)} detail={month.averageLitersPerDay ? `Média ${wholeLiters(litersToMilli(month.averageLitersPerDay))}/dia` : undefined} />
       {month.closed || month.projectedResultCents === null ? null : (
         <Metric
-          label="Resultado projetado do mês"
+          label="Resultado projetado do posto"
           value={cents(month.projectedResultCents)}
           tone={negative(month.projectedResultCents) ? "warning" : "good"}
           detail={`Lucro operacional projetado ${cents(month.projectedProfitCents)}`}
@@ -151,6 +163,164 @@ function Headline({ data }: { data: Summary }) {
           value={wholeLiters(litersToMilli(month.projectedLiters))}
           detail={month.projectedRevenueCents === null ? undefined : `Faturamento estimado ${formatCents(month.projectedRevenueCents)}`}
         />
+      )}
+    </View>
+  );
+}
+
+/** Two-step save, as everywhere in the system: review first, then "Confirmar e registrar". */
+function Review({ text, pending, error, onConfirm, onBack }: { text: string; pending: boolean; error: string; onConfirm: () => void; onBack: () => void }) {
+  return (
+    <View style={{ gap: 10, backgroundColor: C.light, borderRadius: 12, padding: 14 }}>
+      <Label>CONFERÊNCIA</Label>
+      <Text style={{ color: C.ink, fontFamily: F.medium, fontSize: 14 }}>{text}</Text>
+      {error ? <Notice warning>{error}</Notice> : null}
+      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+        <Button compact disabled={pending} onPress={onConfirm}>
+          {pending ? "Registrando…" : "Confirmar e registrar"}
+        </Button>
+        <Button compact variant="ghost" disabled={pending} onPress={onBack}>
+          Voltar e corrigir
+        </Button>
+      </View>
+    </View>
+  );
+}
+
+function useRefresh() {
+  const utils = trpc.useUtils();
+  return async () => {
+    await Promise.all([utils.profit.summary.invalidate(), utils.costs.overview.invalidate()]);
+  };
+}
+
+/** Posto plus the separate accounts: the operating profit of the whole business. */
+function Accounts({ data, month }: { data: Summary; month: string }) {
+  const t = data.month.totals;
+  const [editing, setEditing] = useState<string | null>(null);
+  const total = data.total;
+  return (
+    <View style={{ gap: 12 }}>
+      <SectionTitle title="Lucro operacional total" eyebrow="POSTO E CONTAS SEPARADAS" />
+      <Card style={{ gap: 0 }}>
+        <AccountLine
+          name="Posto (combustível)"
+          detail="Lucro operacional: margem do combustível menos todas as despesas do posto"
+          sales={t.revenueCents}
+          cost={null}
+          profit={t.profitCents}
+        />
+        {data.accounts.map((account) => (
+          <React.Fragment key={account.account}>
+            <AccountLine
+              name={account.label}
+              detail="Vendas menos o custo dos produtos vendidos"
+              sales={toBig(account.salesCents)}
+              cost={toBig(account.costCents)}
+              profit={toBig(account.profitCents)}
+              action={data.canEdit && editing !== account.account ? (account.salesCents === null ? "Lançar" : "Alterar") : undefined}
+              onAction={() => setEditing(account.account)}
+            />
+            {editing === account.account ? (
+              <AccountEditor
+                account={account.account}
+                label={account.label}
+                month={month}
+                sales={toBig(account.salesCents)}
+                cost={toBig(account.costCents)}
+                onDone={() => setEditing(null)}
+              />
+            ) : null}
+          </React.Fragment>
+        ))}
+        <Row label="Lucro operacional total" value={cents(toBig(total.operatingProfitCents))} strong />
+        <Row label="Empréstimos e juros (todos os bancos)" value={formatCents(t.financingCents)} minus />
+        <Row label={data.month.closed ? "Resultado total do mês" : "Resultado total até ontem"} value={cents(toBig(total.resultCents))} strong />
+      </Card>
+      <Body size={11}>
+        Conveniência, lubrificantes e Pit Stop são contas separadas: lance as vendas e o custo dos produtos de cada uma pelo relatório do
+        mês. O posto fica só com o combustível e as despesas dele.
+      </Body>
+    </View>
+  );
+}
+
+function AccountLine(props: { name: string; detail: string; sales: bigint | null; cost: bigint | null; profit: bigint | null; action?: string; onAction?: () => void }) {
+  const narrow = useWindowDimensions().width < 760;
+  const figures: [string, string][] = [
+    ["Vendas", props.sales === null ? "Não lançado" : formatCents(props.sales)],
+    ["Custo do produto", props.cost === null ? "—" : formatCents(props.cost)],
+    ["Lucro", props.profit === null ? "—" : formatCents(props.profit)],
+  ];
+  return (
+    <View style={{ paddingVertical: 10, borderTopWidth: 1, borderTopColor: C.line, gap: 6, flexDirection: narrow ? "column" : "row", alignItems: narrow ? "stretch" : "center" }}>
+      <View style={{ flex: narrow ? undefined : 1.4, gap: 1 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <Text style={{ color: C.ink, fontFamily: F.bold, fontSize: 14 }}>{props.name}</Text>
+          {props.action ? (
+            <Pressable accessibilityRole="button" onPress={props.onAction}>
+              <Text style={{ color: C.green, fontFamily: F.bold, fontSize: 12, textDecorationLine: "underline" }}>{props.action}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+        <Text style={{ color: C.muted, fontFamily: F.regular, fontSize: 11 }}>{props.detail}</Text>
+      </View>
+      <View style={{ flex: narrow ? undefined : 2, flexDirection: "row" }}>
+        {figures.map(([label, value]) => (
+          <View key={label} style={{ flex: 1, alignItems: narrow ? "flex-start" : "flex-end", gap: 1 }}>
+            <Text style={{ color: C.muted, fontFamily: F.bold, fontSize: 10 }}>{label.toUpperCase()}</Text>
+            <Text style={{ color: label === "Lucro" && negative(props.profit) ? C.orange : C.ink, fontFamily: label === "Lucro" ? F.bold : F.regular, fontSize: 13 }}>
+              {value}
+            </Text>
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function AccountEditor(props: { account: string; label: string; month: string; sales: bigint | null; cost: bigint | null; onDone: () => void }) {
+  const refresh = useRefresh();
+  const [sales, setSales] = useState(props.sales === null ? "" : centsInput(props.sales));
+  const [cost, setCost] = useState(props.cost === null ? "" : centsInput(props.cost));
+  const [review, setReview] = useState(false);
+  const [error, setError] = useState("");
+  const save = trpc.costs.recordAccountMonth.useMutation({
+    onSuccess: async () => {
+      await refresh();
+      props.onDone();
+    },
+    onError: (e) => setError(e.message),
+  });
+  return (
+    <View style={{ gap: 10, paddingBottom: 12 }}>
+      {review ? (
+        <Review
+          text={`${props.label}, ${monthLabel(props.month)}: vendas R$ ${sales}, custo dos produtos R$ ${cost}.`}
+          pending={save.isPending}
+          error={error}
+          onConfirm={() => save.mutate({ account: props.account, month: props.month, sales, cost })}
+          onBack={() => setReview(false)}
+        />
+      ) : (
+        <>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+            <View style={{ flexGrow: 1, minWidth: 160 }}>
+              <Field label="Vendas do mês (R$)" value={sales} onChangeText={setSales} keyboardType="decimal-pad" placeholder="Ex.: 34873,62" />
+            </View>
+            <View style={{ flexGrow: 1, minWidth: 160 }}>
+              <Field label="Custo dos produtos vendidos (R$)" value={cost} onChangeText={setCost} keyboardType="decimal-pad" placeholder="Ex.: 20396,70" />
+            </View>
+          </View>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button compact disabled={!sales.trim() || !cost.trim()} onPress={() => { setError(""); setReview(true); }}>
+              Revisar
+            </Button>
+            <Button compact variant="ghost" onPress={props.onDone}>
+              Cancelar
+            </Button>
+          </View>
+        </>
       )}
     </View>
   );
@@ -206,39 +376,6 @@ function Table({ head, rows, total }: { head: string[]; rows: { key: string; col
       {rows.map((row) => line(row.cells, row.key, { color: row.color }))}
       {total ? line(total, "total", { bold: true }) : null}
     </View>
-  );
-}
-
-/** Gross profit of each business: fuel, and every other revenue line with its supplier line. */
-function Businesses({ data }: { data: Summary }) {
-  const t = data.month.totals;
-  const lines = new Map(linesOf(data).map((line) => [line.category, line.value]));
-  const rows: { key: string; name: string; sales: bigint; cost: bigint | null }[] = [
-    { key: "combustivel", name: "Combustíveis", sales: t.revenueCents, cost: t.costKnown ? t.fuelCostCents : null },
-  ];
-  for (const [category, value] of lines) {
-    if (costKind(category) !== "receita") continue;
-    const supplier = `fornecedores.${category.slice("receita.".length)}`;
-    rows.push({ key: category, name: costLabel(category), sales: value, cost: lines.get(supplier) ?? 0n });
-  }
-  const sum = (pick: (row: (typeof rows)[number]) => bigint | null) =>
-    rows.reduce<bigint | null>((total, row) => (total === null || pick(row) === null ? null : total + pick(row)!), 0n);
-  const sales = sum((row) => row.sales)!;
-  const cost = sum((row) => row.cost);
-  const profit = (row: { sales: bigint; cost: bigint | null }) => (row.cost === null ? null : row.sales - row.cost);
-  return (
-    <Card style={{ gap: 8 }}>
-      <Label>LUCRO BRUTO POR NEGÓCIO</Label>
-      <Table
-        head={["Negócio", "Vendas", "Custo da mercadoria", "Lucro bruto", "Margem"]}
-        rows={rows.map((row) => ({
-          key: row.key,
-          cells: [row.name, formatCents(row.sales), cents(row.cost), cents(profit(row)), pct(profit(row), row.sales)],
-        }))}
-        total={["Total", formatCents(sales), cents(cost), cents(cost === null ? null : sales - cost), pct(cost === null ? null : sales - cost, sales)]}
-      />
-      <Body size={11}>Custo das outras vendas: a linha de Fornecedores com o mesmo nome (ex.: compra de lubrificantes).</Body>
-    </Card>
   );
 }
 
@@ -313,58 +450,177 @@ function Row({ label, value, minus, strong, indent, detail }: { label: string; v
   );
 }
 
-/** The month as a DRE: every line, grouped like the station's own statement. */
-function Statement({ data }: { data: Summary }) {
+/** The month as a DRE: each group closed with its total; open it to see and change its lines. */
+function Statement({ data, month, fixedCosts }: { data: Summary; month: string; fixedCosts: FixedCost[] }) {
+  const router = useRouter();
   const t = data.month.totals;
   const lines = linesOf(data);
   const known = new Set(COST_GROUPS.flatMap((group) => group.items.map((item) => item.key)));
+  const active = fixedCosts.filter((cost) => cost.activeInMonth);
   const groups = COST_GROUPS.map((group) => {
     const items = group.items
-      .map((item) => ({ key: item.key, label: item.label, value: lines.find((line) => line.category === item.key)?.value ?? 0n }))
-      .filter((item) => item.value > 0n);
+      .map((item) => ({
+        key: item.key,
+        label: item.label,
+        value: lines.find((line) => line.category === item.key)?.value ?? 0n,
+        fixed: active.filter((cost) => cost.category === item.key),
+      }))
+      .filter((item) => item.value > 0n || item.fixed.length > 0);
     return { ...group, items, total: items.reduce((sum, item) => sum + item.value, 0n) };
   });
   const unknown = lines.filter((line) => !known.has(line.category) && line.value > 0n);
-  const revenue = groups.filter((group) => group.kind === "receita");
-  const operating = groups.filter((group) => group.kind === "despesa" && group.total > 0n);
-  const financing = groups.filter((group) => group.kind === "financiamento");
   const fees = (Object.keys(FEE_METHOD_LABELS) as (keyof typeof FEE_METHOD_LABELS)[]).filter((method) => BigInt(data.month.feesByMethod[method]) > 0n);
-  const sales = t.revenueCents + t.otherRevenueCents;
+  const shown = (kind: string) => groups.filter((group) => group.kind === kind && group.items.length > 0);
   return (
     <View style={{ gap: 12 }}>
-      <SectionTitle title="Demonstrativo do mês" eyebrow="TODAS AS LINHAS, COMO NO DRE" />
+      <SectionTitle title="Demonstrativo do posto" eyebrow="RUBRICAS DO DRE · TOQUE PARA ABRIR" />
       <Card style={{ gap: 0 }}>
         <Row label="Venda de combustível" value={formatCents(t.revenueCents)} detail="Litros dos encerrantes × preço vigente" />
         <Row label="Custo do combustível vendido" value={cents(t.costKnown ? t.fuelCostCents : null)} minus detail="Custo médio das cargas recebidas" />
         <Row label="Margem bruta do combustível" value={cents(t.grossMarginCents)} strong />
-        <Row label="+ Outras receitas" value={formatCents(t.otherRevenueCents)} />
-        {revenue.flatMap((group) => group.items).map((item) => (
-          <Row key={item.key} label={item.label} value={formatCents(item.value)} indent />
+        {shown("receita").map((group) => (
+          <Group key={group.id} label={`+ ${group.label}`} total={group.total} items={group.items} month={month} canEdit={data.canEdit} />
         ))}
-        <Row label="Taxas de Pix e cartão" value={formatCents(t.feesCents)} minus />
-        {fees.map((method) => (
-          <Row key={method} label={FEE_METHOD_LABELS[method]} value={formatCents(BigInt(data.month.feesByMethod[method]))} indent />
-        ))}
-        {operating.map((group) => (
-          <React.Fragment key={group.id}>
-            <Row label={group.label} value={formatCents(group.total)} minus detail={pct(group.total, sales) + " das vendas"} />
-            {group.items.map((item) => (
-              <Row key={item.key} label={item.label} value={formatCents(item.value)} indent />
+        {t.feesCents > 0n ? (
+          <>
+            <Row label="Taxas de Pix e cartão" value={formatCents(t.feesCents)} minus />
+            {fees.map((method) => (
+              <Row key={method} label={FEE_METHOD_LABELS[method]} value={formatCents(BigInt(data.month.feesByMethod[method]))} indent />
             ))}
-          </React.Fragment>
+          </>
+        ) : null}
+        {shown("despesa").map((group) => (
+          <Group key={group.id} label={group.label} total={group.total} items={group.items} month={month} canEdit={data.canEdit} minus share={pct(group.total, t.revenueCents)} />
         ))}
         {unknown.map((line) => (
           <Row key={line.category} label={costLabel(line.category)} value={formatCents(line.value)} minus />
         ))}
-        <Row label="Lucro operacional" value={cents(t.profitCents)} strong />
-        <Row label="Empréstimos e financiamentos" value={formatCents(t.financingCents)} minus />
-        {financing.flatMap((group) => group.items).map((item) => (
-          <Row key={item.key} label={item.label} value={formatCents(item.value)} indent />
+        <Row label="Lucro operacional do posto" value={cents(t.profitCents)} strong />
+        {shown("financiamento").map((group) => (
+          <Group key={group.id} label="Empréstimos e juros (todos os bancos)" total={group.total} items={group.items} month={month} canEdit={data.canEdit} minus />
         ))}
-        <Row label={data.month.closed ? "Resultado do mês" : "Resultado até ontem"} value={cents(t.resultCents)} strong />
+        <Row label={data.month.closed ? "Resultado do posto no mês" : "Resultado do posto até ontem"} value={cents(t.resultCents)} strong />
       </Card>
-      {data.month.closed ? null : (
-        <Body size={11}>Mês em andamento: as linhas fixas entram pela parcela dos dias já fechados; as avulsas, pelo que foi lançado até ontem.</Body>
+      <Body size={11}>
+        {data.month.closed ? "" : "Mês em andamento: as linhas fixas entram pela parcela dos dias já fechados. "}
+        Alterar muda o valor mensal a partir de {monthLabel(month)}; o valor anterior continua no histórico. Despesas avulsas (férias, IRPJ,
+        IBAMA…) são corrigidas em Despesas.
+      </Body>
+      <Pressable accessibilityRole="link" onPress={() => router.push("/gestao/despesas" as never)}>
+        <Text style={{ color: C.green, fontFamily: F.bold, fontSize: 12 }}>Abrir Despesas para lançar uma linha nova →</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+type GroupItem = { key: string; label: string; value: bigint; fixed: FixedCost[] };
+
+function Group(props: { label: string; total: bigint; items: GroupItem[]; month: string; canEdit: boolean; minus?: boolean; share?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={{ borderTopWidth: 1, borderTopColor: C.line }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+        style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10 }}
+      >
+        <Icon name={open ? "chevron-down" : "chevron-right"} size={16} color={C.muted} />
+        <View style={{ flex: 1, gap: 1 }}>
+          <Text style={{ color: C.ink, fontFamily: F.medium, fontSize: 14 }}>
+            {props.minus ? "− " : ""}
+            {props.label}
+          </Text>
+          <Text style={{ color: C.muted, fontFamily: F.regular, fontSize: 11 }}>
+            {props.items.length} {props.items.length === 1 ? "linha" : "linhas"}
+            {props.share ? ` · ${props.share} da venda de combustível` : ""}
+          </Text>
+        </View>
+        <Text style={{ flexShrink: 0, color: props.minus ? C.orange : C.ink, fontFamily: F.medium, fontSize: 14 }}>{formatCents(props.total)}</Text>
+      </Pressable>
+      {open ? (
+        <View style={{ paddingLeft: 26, paddingBottom: 8 }}>
+          {props.items.map((item) => (
+            <GroupLine key={item.key} item={item} month={props.month} canEdit={props.canEdit} />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function GroupLine({ item, month, canEdit }: { item: GroupItem; month: string; canEdit: boolean }) {
+  const [editing, setEditing] = useState<number | null>(null);
+  const single = item.fixed.length === 1 ? item.fixed[0] : null;
+  return (
+    <View style={{ paddingVertical: 5, gap: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <Text style={{ color: C.ink, fontFamily: F.regular, fontSize: 13 }}>{item.label}</Text>
+          {canEdit && single && editing === null ? (
+            <Pressable accessibilityRole="button" onPress={() => setEditing(single.id)}>
+              <Text style={{ color: C.green, fontFamily: F.bold, fontSize: 12, textDecorationLine: "underline" }}>Alterar</Text>
+            </Pressable>
+          ) : null}
+        </View>
+        <Text style={{ flexShrink: 0, color: C.ink, fontFamily: F.regular, fontSize: 13 }}>{formatCents(item.value)}</Text>
+      </View>
+      {item.fixed.length > 1
+        ? item.fixed.map((cost) => (
+            <View key={cost.id} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 12 }}>
+              <Text style={{ flex: 1, color: C.muted, fontFamily: F.regular, fontSize: 12 }}>
+                {cost.description} · {formatCents(BigInt(cost.monthlyAmountCents))}/mês
+              </Text>
+              {canEdit && editing === null ? (
+                <Pressable accessibilityRole="button" onPress={() => setEditing(cost.id)}>
+                  <Text style={{ color: C.green, fontFamily: F.bold, fontSize: 12, textDecorationLine: "underline" }}>Alterar</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ))
+        : null}
+      {editing !== null ? (
+        <FixedEditor cost={item.fixed.find((cost) => cost.id === editing)!} month={month} onDone={() => setEditing(null)} />
+      ) : null}
+    </View>
+  );
+}
+
+function FixedEditor({ cost, month, onDone }: { cost: FixedCost; month: string; onDone: () => void }) {
+  const refresh = useRefresh();
+  const current = BigInt(cost.monthlyAmountCents);
+  const [amount, setAmount] = useState(centsInput(current));
+  const [review, setReview] = useState(false);
+  const [error, setError] = useState("");
+  const save = trpc.costs.changeFixedCost.useMutation({
+    onSuccess: async () => {
+      await refresh();
+      onDone();
+    },
+    onError: (e) => setError(e.message),
+  });
+  return (
+    <View style={{ gap: 10, paddingVertical: 8 }}>
+      {review ? (
+        <Review
+          text={`${cost.description}: R$ ${amount} por mês a partir de ${shortMonth(month)}, no lugar de ${formatCents(current)}.`}
+          pending={save.isPending}
+          error={error}
+          onConfirm={() => save.mutate({ id: cost.id, monthlyAmount: amount, fromMonth: month })}
+          onBack={() => setReview(false)}
+        />
+      ) : (
+        <>
+          <Field label={`Novo valor mensal (R$), a partir de ${shortMonth(month)}`} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button compact disabled={!amount.trim()} onPress={() => { setError(""); setReview(true); }}>
+              Revisar
+            </Button>
+            <Button compact variant="ghost" onPress={onDone}>
+              Cancelar
+            </Button>
+          </View>
+        </>
       )}
     </View>
   );

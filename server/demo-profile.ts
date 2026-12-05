@@ -4,6 +4,7 @@
  * on the demo environment only, so real figures never enter the public repository.
  */
 import { isCostCategory } from "../lib/business/cost-catalog";
+import { isAccountKey } from "../lib/business/accounts";
 
 export type DemoCostLine = { category: string; description: string; monthlyCents: number };
 
@@ -23,7 +24,10 @@ export type DemoProfile = {
    * ("12345.678"), the sales and the cost of what was sold. Other months follow the averages.
    */
   closedMonth?: { month: string; products: DemoClosedProduct[] };
+  /** Monthly sales and product cost of the separate accounts (convenience, lubricants, Pit Stop). */
+  accounts?: DemoAccount[];
 };
+export type DemoAccount = { account: string; salesCents: number; costCents: number };
 export type DemoClosedProduct = { code: string; liters: string; revenueCents: number; costCents: number };
 
 export const DEFAULT_DEMO_PROFILE: DemoProfile = {
@@ -89,7 +93,10 @@ export function loadDemoProfile(raw = process.env.DEMO_PROFILE_B64): DemoProfile
     profile.products.length === 0 ||
     profile.products.some((p) => !(p.litersMonth > 0 && p.priceCents > p.marginCents && p.marginCents > 0)) ||
     lines.some((line) => !validLine(line)) ||
-    !validClosedMonth(profile)
+    !validClosedMonth(profile) ||
+    (profile.accounts ?? []).some(
+      (a) => !isAccountKey(a.account) || !Number.isSafeInteger(a.salesCents) || !Number.isSafeInteger(a.costCents) || a.salesCents < 0 || a.costCents < 0,
+    )
   ) {
     throw new Error("DEMO_PROFILE_B64 inválido: confira produtos e categorias.");
   }
