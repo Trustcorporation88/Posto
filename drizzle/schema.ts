@@ -1335,6 +1335,33 @@ export const businessAccountMonths = mysqlTable(
     foreignKey({ name: "account_month_author_fk", columns: [t.createdBy], foreignColumns: [businessUsers.id] }),
   ],
 );
+/**
+ * Target of a KPI from `effectiveMonth` on (cents, cents per liter or milliliters per day, by KPI).
+ * Append-only: the latest row with effectiveMonth ≤ month is the target of that month.
+ */
+export const businessKpiTargets = mysqlTable(
+  "business_kpi_targets",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    organizationId: int("organizationId").notNull(),
+    locationId: int("locationId").notNull(),
+    /** Key of lib/business/kpis.ts (validated by the server). */
+    kpi: varchar("kpi", { length: 32 }).notNull(),
+    value: bigint("value", { mode: "bigint" }).notNull(),
+    effectiveMonth: varchar("effectiveMonth", { length: 7 }).notNull(),
+    createdBy: int("createdBy").notNull(),
+    createdAt: timestamp("createdAt", { fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
+  },
+  (t) => [
+    index("kpi_target_scope_idx").on(t.organizationId, t.locationId, t.kpi, t.effectiveMonth),
+    foreignKey({
+      name: "kpi_target_location_fk",
+      columns: [t.organizationId, t.locationId],
+      foreignColumns: [businessLocations.organizationId, businessLocations.id],
+    }),
+    foreignKey({ name: "kpi_target_author_fk", columns: [t.createdBy], foreignColumns: [businessUsers.id] }),
+  ],
+);
 
 /** Card/Pix fee rate per payment method, in basis points (1,99% = 199), by effective date. */
 export const businessPaymentFeeRates = mysqlTable(

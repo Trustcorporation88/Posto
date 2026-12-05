@@ -48,7 +48,7 @@ export function useBusinessCsrf(enabled = true) {
 
 const nav = [
   { path: "/gestao/painel", label: "Painel", icon: "home" },
-  { path: "/gestao/resumo", label: "Resumo", icon: "clipboard" },
+  { path: "/gestao/resumo", label: "Resumo geral", icon: "clipboard" },
   { path: "/gestao/caixa", label: "Caixa", icon: "dollar-sign" },
   { path: "/gestao/pista", label: "Combustíveis", icon: "droplet" },
   { path: "/gestao/despesas", label: "Despesas", icon: "file-text" },

@@ -123,8 +123,8 @@ export const HELP_SECTIONS: HelpSection[] = [
   },
   {
     id: "resumo",
-    title: "Resumo do mês",
-    summary: "Tudo do mês em uma tela, no formato do DRE.",
+    title: "Resumo geral",
+    summary: "Tudo do mês em uma tela: contas, KPIs com metas e as rubricas do DRE.",
     icon: "clipboard",
     roles: ["owner", "manager", "finance_viewer"],
     blocks: [
@@ -132,7 +132,9 @@ export const HELP_SECTIONS: HelpSection[] = [
       {
         kind: "list",
         items: [
-          "Resultado do mês, lucro operacional, vendas totais e litros vendidos, com projeção do mês em andamento.",
+          "Lucro operacional total e resultado total: posto, conveniência, lubrificantes e Pit Stop. Lance ou altere as vendas e o custo de cada conta.",
+          "KPIs com metas: lucro e resultado total, litros por dia, margem e lucro por litro, teto de despesas. Use Alterar meta; a meta nova vale a partir do mês na tela.",
+          "Rubricas: cada grupo do DRE abre com as linhas. Alterar muda o valor mensal a partir do mês na tela; Adicionar linha cadastra uma linha fixa nova.",
           "Lucro bruto por negócio: combustíveis, lubrificantes, conveniência e demais receitas, cada um com o custo da mercadoria.",
           "Combustíveis no mês: litros, participação no volume, preço médio, venda, custo, lucro bruto e margem por litro.",
           "Demonstrativo: todas as linhas lançadas, agrupadas como no DRE, até o resultado depois dos empréstimos.",
