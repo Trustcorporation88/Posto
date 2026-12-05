@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { like } from "drizzle-orm";
-import { businessExpenses, businessFixedCosts, businessPaymentFeeRates, businessUsers } from "../drizzle/schema";
+import { businessAccountMonths, businessExpenses, businessFixedCosts, businessPaymentFeeRates, businessUsers } from "../drizzle/schema";
 import { loadDemoProfile } from "./demo-profile";
 import { applyMovingAverageDelta, litersAtPriceToCents, type MovingAverageState } from "../lib/business/fuel-domain";
 import { DEMO_ACCOUNTS, DEMO_EMAIL_DOMAIN, DEMO_PASSWORD } from "../shared/demo";
@@ -588,6 +588,23 @@ export async function seedDemo(log: Log = console.log) {
   }
   if (expenses.length) await database.insert(businessExpenses).values(expenses.map((expense) => ({ ...scopeIds, ...expense })));
   log(`Custos: ${fixed.length} lançamentos mensais fixos e ${expenses.length} despesas avulsas.`);
+
+  // Separate accounts: one entry per closed month from their own reports. The closed month uses the
+  // reported figures; the other months vary a little around them.
+  const accountMonths: (typeof businessAccountMonths.$inferInsert)[] = [];
+  for (let month = startMonth; month < today.slice(0, 7); month = `${shiftDate(`${month}-28`, 7).slice(0, 7)}`) {
+    if (`${month}-01` < firstDay) continue;
+    for (const line of profile.accounts ?? []) {
+      const exact = month === profile.closedMonth?.month;
+      const factor = exact ? 1 : between(0.92, 1.08);
+      const margin = exact ? 1 : between(0.97, 1.03);
+      const sales = Math.round(line.salesCents * factor);
+      const cost = Math.min(sales, Math.round(line.costCents * factor * margin));
+      accountMonths.push({ ...scopeIds, account: line.account, month, salesCents: BigInt(sales), costCents: BigInt(cost), note: "Relatório do mês (DEMO)" });
+    }
+  }
+  if (accountMonths.length) await database.insert(businessAccountMonths).values(accountMonths);
+  log(`Contas separadas: ${accountMonths.length} meses lançados.`);
 
   // Cash: last CASH_DAYS days, every shift opened, moved and closed ---------------------------
   const cashier = await cashScope(people.cashier);
