@@ -21,8 +21,10 @@ describe("business auth security primitives", () => {
     expect(await verifyPassword("senha-errada-com-12", a)).toBe(false);
   });
   it("rejects passwords outside UTF-8 byte bounds and malformed/unbounded hash parameters", async () => {
-    expect(validatePassword("12345678901")).toBe(false);
-    expect(validatePassword("á".repeat(6))).toBe(true);
+    expect(validatePassword("123456")).toBe(false);
+    expect(validatePassword("1234567")).toBe(true);
+    expect(validatePassword("á".repeat(3))).toBe(false);
+    expect(validatePassword("á".repeat(4))).toBe(true);
     expect(validatePassword("a".repeat(257))).toBe(false);
     await expect(hashPassword("curta")).rejects.toThrow();
     expect(

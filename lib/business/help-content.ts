@@ -265,7 +265,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         items: [
           "Em Equipe, informe o e-mail e a função.",
           "Copie o link gerado (vale 72 horas, uso único) e envie por um canal privado, como o WhatsApp.",
-          "A pessoa abre o link, informa o nome e cria a senha (mínimo de 12 caracteres).",
+          "A pessoa abre o link, informa o nome e cria a senha (mínimo de 7 caracteres).",
         ],
       },
       {
