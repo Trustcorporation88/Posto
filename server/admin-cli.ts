@@ -63,9 +63,9 @@ const length = (min: number, max: number) => (value: string) =>
 
 async function askPassword() {
   for (;;) {
-    const password = await askHidden("Senha do proprietário (mínimo 12 caracteres): ");
+    const password = await askHidden("Senha do proprietário (mínimo 7 caracteres): ");
     if (!validatePassword(password)) {
-      console.log("  A senha precisa ter de 12 a 256 caracteres.");
+      console.log("  A senha precisa ter de 7 a 256 caracteres.");
       continue;
     }
     const again = await askHidden("Repita a senha: ");

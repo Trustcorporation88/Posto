@@ -40,7 +40,7 @@ export function validEmail(v: string) {
 }
 export function validatePassword(v: string) {
   const n = Buffer.byteLength(v, "utf8");
-  return n >= 12 && n <= 256;
+  return n >= 7 && n <= 256;
 }
 const N = 16384,
   R = 8,

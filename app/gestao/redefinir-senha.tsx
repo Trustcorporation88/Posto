@@ -46,8 +46,8 @@ export default function RedefinirSenha() {
       setError("Este link não contém um token válido. Solicite outro.");
       return;
     }
-    if (password.length < 12) {
-      setError("Use uma senha com pelo menos 12 caracteres.");
+    if (password.length < 7) {
+      setError("Use uma senha com pelo menos 7 caracteres.");
       return;
     }
     if (password !== confirm) {
@@ -73,7 +73,7 @@ export default function RedefinirSenha() {
           Criar nova senha
         </Text>
         <Body>
-          Use uma senha nova, com pelo menos 12 caracteres. Ao concluir, as
+          Use uma senha nova, com pelo menos 7 caracteres. Ao concluir, as
           sessões anteriores serão encerradas.
         </Body>
         {!token ? (
@@ -84,7 +84,7 @@ export default function RedefinirSenha() {
         ) : null}
         {error ? <Notice warning>{error}</Notice> : null}
         <Field
-          label="Nova senha (mínimo 12 caracteres)"
+          label="Nova senha (mínimo 7 caracteres)"
           value={password}
           onChangeText={setPassword}
           secureTextEntry
