@@ -1,4 +1,6 @@
 import "@/global.css";
+// Must load before the router touches the address bar: it captures token links.
+import "@/lib/fragment-token";
 import "@/lib/_core/nativewind-pressable";
 import "react-native-reanimated";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

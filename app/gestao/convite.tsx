@@ -12,17 +12,10 @@ import {
   Notice,
 } from "@/components/sobra/ui";
 import { businessAuth } from "@/components/sobra/gestao/gestao-shell";
+import { takeFragmentToken } from "@/lib/fragment-token";
 
 function readInvitationToken() {
-  if (Platform.OS !== "web") return "";
-  try {
-    const fragment = new URLSearchParams(window.location.hash.slice(1));
-    const token = fragment.get("token") ?? "";
-    window.history.replaceState({}, "", window.location.pathname);
-    return token;
-  } catch {
-    return "";
-  }
+  return Platform.OS === "web" ? takeFragmentToken() : "";
 }
 
 export default function AceitarConvite() {
