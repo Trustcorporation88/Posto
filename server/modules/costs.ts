@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, gte, isNull, lt, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, lt, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   businessAccountMonths,
@@ -15,7 +15,7 @@ import {
   businessUsers,
 } from "../../drizzle/schema";
 import { isCostCategory } from "../../lib/business/cost-catalog";
-import { accountResults, isAccountKey, totalResult } from "../../lib/business/accounts";
+import { accountResults, isAccountKey, monthsWithData, totalResult } from "../../lib/business/accounts";
 import { isKpiKey, kpiResults, parseKpiValue, targetsFor } from "../../lib/business/kpis";
 import { localDateKey, litersToMilli, milliToLiters, trailingDates } from "../../lib/business/dashboard";
 import { coverageDays, daysInMonth, monthKey, shiftMonth } from "../../lib/business/fuel-analytics";
@@ -274,6 +274,41 @@ export const profitRouter = router({
 });
 
 export const costsRouter = router({
+  /** Months that have data, newest first, for the month list of the Resumo geral. */
+  months: readProcedure.query(async ({ ctx }) => {
+    const s = scope(ctx);
+    const database = await db();
+    const current = monthKey(localDateKey(new Date(), s.timeZone));
+    const [fuel, expenses, accounts, fixed] = await Promise.all([
+      database
+        .select({ first: sql<Date | null>`min(${businessFuelReadings.measuredAt})`, last: sql<Date | null>`max(${businessFuelReadings.measuredAt})` })
+        .from(businessFuelReadings)
+        .where(and(where(s, businessFuelReadings), eq(businessFuelReadings.kind, "interval"))),
+      database
+        .selectDistinct({ month: sql<string>`date_format(${businessExpenses.expenseDate}, '%Y-%m')` })
+        .from(businessExpenses)
+        .where(and(where(s, businessExpenses), isNull(businessExpenses.canceledAt))),
+      database.selectDistinct({ month: businessAccountMonths.month }).from(businessAccountMonths).where(where(s, businessAccountMonths)),
+      database
+        .select({ startMonth: businessFixedCosts.startMonth, endMonth: businessFixedCosts.endMonth })
+        .from(businessFixedCosts)
+        .where(where(s, businessFixedCosts)),
+    ]);
+    // Fuel: every month between the first and the last sale (readings happen every shift).
+    const fuelMonths: string[] = [];
+    const first = fuel[0]?.first ? monthKey(localDateKey(new Date(fuel[0].first), s.timeZone)) : null;
+    const last = fuel[0]?.last ? monthKey(localDateKey(new Date(fuel[0].last), s.timeZone)) : null;
+    for (let month = first; month && last && month <= last && fuelMonths.length < 240; month = shiftMonth(month, 1)) fuelMonths.push(month);
+    const months = monthsWithData({
+      current,
+      fuelMonths,
+      expenseMonths: expenses.map((row) => row.month),
+      accountMonths: accounts.map((row) => row.month),
+      fixedRanges: fixed.filter((row) => row.endMonth === null || row.endMonth >= row.startMonth),
+    });
+    return { current, months };
+  }),
+
   /** Everything the Despesas screen shows for a month. */
   overview: readProcedure.input(z.object({ month: MONTH })).query(async ({ ctx, input }) => {
     const s = scope(ctx);

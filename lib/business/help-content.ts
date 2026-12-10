@@ -128,7 +128,7 @@ export const HELP_SECTIONS: HelpSection[] = [
     icon: "clipboard",
     roles: ["owner", "manager", "finance_viewer"],
     blocks: [
-      { kind: "text", text: "Use Mês anterior e Próximo mês para ver qualquer mês. No mês atual, o resumo vai até ontem; o mês fechado mostra os valores finais." },
+      { kind: "text", text: "Ao lado ficam os meses com dados: toque no mês para ver o resultado dele. No mês atual, o resumo vai até ontem; o mês fechado mostra os valores finais." },
       {
         kind: "list",
         items: [
