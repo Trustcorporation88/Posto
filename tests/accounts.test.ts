@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountResults, isAccountKey, totalResult } from "../lib/business/accounts";
+import { accountResults, isAccountKey, monthsWithData, totalResult } from "../lib/business/accounts";
 
 describe("separate accounts", () => {
   const rows = [
@@ -23,5 +23,20 @@ describe("separate accounts", () => {
       resultCents: 5_894_885n,
     });
     expect(totalResult({ postoProfitCents: null, financingCents: 0n, accounts })).toEqual({ operatingProfitCents: null, resultCents: null });
+  });
+});
+
+describe("Resumo geral month list", () => {
+  it("lists months with data up to the current month, newest first", () => {
+    expect(
+      monthsWithData({
+        current: "2026-12",
+        fuelMonths: ["2026-11"],
+        expenseMonths: ["2026-11"],
+        accountMonths: ["2026-10", "2027-01"],
+        fixedRanges: [{ startMonth: "2026-11", endMonth: "2026-11" }, { startMonth: "2026-12", endMonth: null }],
+      }),
+    ).toEqual(["2026-12", "2026-11", "2026-10"]);
+    expect(monthsWithData({ current: "2026-12", fuelMonths: [], expenseMonths: [], accountMonths: [], fixedRanges: [] })).toEqual([]);
   });
 });

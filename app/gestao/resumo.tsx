@@ -20,10 +20,6 @@ const PROFIT_ROLES = ["owner", "manager", "finance_viewer"];
 const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const monthLabel = (month: string) => `${MONTHS[Number(month.slice(5, 7)) - 1]} de ${month.slice(0, 4)}`;
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const shiftMonth = (month: string, delta: number) => {
-  const [year, value] = month.split("-").map(Number);
-  return new Date(Date.UTC(year, value - 1 + delta, 1)).toISOString().slice(0, 7);
-};
 const lastDayOf = (month: string) => {
   const [year, value] = month.split("-").map(Number);
   return new Date(Date.UTC(year, value, 0)).toISOString().slice(0, 10);
@@ -46,80 +42,128 @@ export default function Resumo() {
   const role = (session.data as { role?: string } | null | undefined)?.role ?? "";
   const allowed = PROFIT_ROLES.includes(role);
   const now = currentMonth();
-  const [month, setMonth] = useState(now);
+  const wide = useWindowDimensions().width >= 1180;
+  const months = trpc.costs.months.useQuery(undefined, { enabled: allowed });
+  const [chosen, setChosen] = useState<string | null>(null);
+  // Until the user picks one: the current month when it has data, else the latest month with data.
+  const list = months.data?.months ?? [];
+  const month = chosen ?? (list.length === 0 || list.includes(now) ? now : list[0]);
   const query = trpc.profit.summary.useQuery(
     { date: month === now ? undefined : lastDayOf(month) },
-    { enabled: allowed, refetchInterval: 120_000, refetchOnWindowFocus: true },
+    { enabled: allowed && !months.isLoading, refetchInterval: 120_000, refetchOnWindowFocus: true },
   );
   const data = query.data;
-  const fixed = trpc.costs.overview.useQuery({ month }, { enabled: allowed });
+  const fixed = trpc.costs.overview.useQuery({ month }, { enabled: allowed && !months.isLoading });
+  const content =
+    query.isLoading || months.isLoading ? (
+      <Card style={{ alignItems: "center", gap: 10 }}>
+        <ActivityIndicator color={C.green} />
+        <Body>Montando o resumo…</Body>
+      </Card>
+    ) : query.error || !data ? (
+      <Notice warning>Não foi possível montar o resumo. Verifique a conexão e tente de novo.</Notice>
+    ) : (
+      <>
+        <MonthTitle month={month} data={data} />
+        {data.products.length === 0 ? (
+          <Notice>
+            Ainda não há combustíveis cadastrados: a parte do combustível aparece depois do cadastro e das leituras de encerrante, em
+            Combustíveis. As contas, as metas e as rubricas já podem ser lançadas aqui.
+          </Notice>
+        ) : null}
+        <Headline data={data} />
+        <Kpis data={data} month={month} />
+        <Accounts data={data} month={month} />
+        {data.products.length > 0 ? <Fuels data={data} /> : null}
+        <Statement data={data} month={month} fixedCosts={fixed.data?.fixedCosts ?? []} />
+        <Indicators data={data} />
+        <Body size={11}>
+          Valores gerenciais: venda e custo do combustível pelas leituras de encerrante e pelo custo médio das cargas; demais linhas como
+          lançadas em Despesas. Não substitui o DRE contábil.
+        </Body>
+      </>
+    );
   return (
-    <GestaoShell title="Resumo geral" subtitle="O mês inteiro em uma tela: contas, KPIs, rubricas do DRE e resultado. Toque para abrir e alterar.">
+    <GestaoShell title="Resumo geral" subtitle="Escolha o mês na lista para ver o resultado dele: contas, KPIs, rubricas do DRE e resultado.">
       {!session.data ? null : !allowed ? (
         <Notice>O resumo financeiro é visto pelo proprietário, pelo gerente e pela consulta financeira.</Notice>
+      ) : wide ? (
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 20 }}>
+          <MonthList months={list} now={now} selected={month} onSelect={setChosen} vertical />
+          <View style={{ flex: 1, minWidth: 0, gap: 24 }}>{content}</View>
+        </View>
       ) : (
         <View style={{ gap: 24 }}>
-          <MonthPicker month={month} now={now} data={data} onChange={setMonth} />
-          {query.isLoading ? (
-            <Card style={{ alignItems: "center", gap: 10 }}>
-              <ActivityIndicator color={C.green} />
-              <Body>Montando o resumo…</Body>
-            </Card>
-          ) : query.error || !data ? (
-            <Notice warning>Não foi possível montar o resumo. Verifique a conexão e tente de novo.</Notice>
-          ) : (
-            <>
-              {data.products.length === 0 ? (
-                <Notice>
-                  Ainda não há combustíveis cadastrados: a parte do combustível aparece depois do cadastro e das leituras de encerrante, em
-                  Combustíveis. As contas, as metas e as rubricas já podem ser lançadas aqui.
-                </Notice>
-              ) : null}
-              <Headline data={data} />
-              <Kpis data={data} month={month} />
-              <Accounts data={data} month={month} />
-              {data.products.length > 0 ? <Fuels data={data} /> : null}
-              <Statement data={data} month={month} fixedCosts={fixed.data?.fixedCosts ?? []} />
-              <Indicators data={data} />
-              <Body size={11}>
-                Valores gerenciais: venda e custo do combustível pelas leituras de encerrante e pelo custo médio das cargas; demais linhas como
-                lançadas em Despesas. Não substitui o DRE contábil.
-              </Body>
-            </>
-          )}
+          <MonthList months={list} now={now} selected={month} onSelect={setChosen} />
+          {content}
         </View>
       )}
     </GestaoShell>
   );
 }
 
-function MonthPicker({ month, now, data, onChange }: { month: string; now: string; data?: Summary; onChange: (month: string) => void }) {
-  const status = !data
-    ? ""
-    : data.month.closed
-      ? "Mês fechado"
-      : data.month.completedDays === 0
-        ? "Mês começando: nenhum dia fechado ainda"
-        : `Parcial: ${data.month.completedDays} de ${data.month.daysInMonth} dias fechados (até ontem)`;
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-      <Button compact variant="secondary" icon="chevron-left" onPress={() => onChange(shiftMonth(month, -1))}>
-        Mês anterior
-      </Button>
-      <View style={{ flexGrow: 1, alignItems: "center" }}>
-        <Text style={{ color: C.ink, fontFamily: F.heading, fontSize: 18 }}>{capitalize(monthLabel(month))}</Text>
-        {status ? <Body size={11}>{status}</Body> : null}
+/** Months with data, newest first. Beside the summary on wide screens, a row on top otherwise. */
+function MonthList({ months, now, selected, onSelect, vertical }: { months: string[]; now: string; selected: string; onSelect: (month: string) => void; vertical?: boolean }) {
+  const items = months.length ? months : [now];
+  const years = [...new Set(items.map((month) => month.slice(0, 4)))];
+  const item = (month: string) => {
+    const active = month === selected;
+    return (
+      <Pressable
+        key={month}
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        onPress={() => onSelect(month)}
+        style={{
+          paddingVertical: vertical ? 10 : 8,
+          paddingHorizontal: 14,
+          borderRadius: 12,
+          backgroundColor: active ? C.green : C.white,
+          borderWidth: 1,
+          borderColor: active ? C.green : C.line,
+          gap: 1,
+        }}
+      >
+        <Text style={{ color: active ? C.white : C.ink, fontFamily: F.bold, fontSize: 14 }}>
+          {capitalize(MONTHS[Number(month.slice(5, 7)) - 1])}
+          {vertical ? "" : ` ${month.slice(0, 4)}`}
+        </Text>
+        <Text style={{ color: active ? C.white : C.muted, fontFamily: F.regular, fontSize: 11 }}>{month === now ? "Em andamento" : "Fechado"}</Text>
+      </Pressable>
+    );
+  };
+  if (!vertical) {
+    return (
+      <View style={{ gap: 8 }}>
+        <Label>MESES</Label>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>{items.map(item)}</View>
       </View>
-      {month === now ? null : (
-        <>
-          <Button compact variant="secondary" onPress={() => onChange(shiftMonth(month, 1))}>
-            Próximo mês
-          </Button>
-          <Button compact variant="ghost" onPress={() => onChange(now)}>
-            Mês atual
-          </Button>
-        </>
-      )}
+    );
+  }
+  return (
+    <Card style={{ width: 190, gap: 8, padding: 14 }}>
+      <Label>MESES</Label>
+      {years.map((year) => (
+        <View key={year} style={{ gap: 6 }}>
+          <Text style={{ color: C.muted, fontFamily: F.bold, fontSize: 12 }}>{year}</Text>
+          {items.filter((month) => month.startsWith(year)).map(item)}
+        </View>
+      ))}
+      <Body size={11}>Toque no mês para ver o resultado dele.</Body>
+    </Card>
+  );
+}
+
+function MonthTitle({ month, data }: { month: string; data: Summary }) {
+  const status = data.month.closed
+    ? "Mês fechado"
+    : data.month.completedDays === 0
+      ? "Mês começando: nenhum dia fechado ainda"
+      : `Parcial: ${data.month.completedDays} de ${data.month.daysInMonth} dias fechados (até ontem)`;
+  return (
+    <View style={{ gap: 2 }}>
+      <Text style={{ color: C.ink, fontFamily: F.heading, fontSize: 22 }}>{capitalize(monthLabel(month))}</Text>
+      <Body size={12}>{status}</Body>
     </View>
   );
 }

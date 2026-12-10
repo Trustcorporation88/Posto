@@ -55,3 +55,31 @@ export function totalResult(input: { postoProfitCents: bigint | null; financingC
   const operatingProfitCents = input.postoProfitCents + others;
   return { operatingProfitCents, resultCents: operatingProfitCents - input.financingCents };
 }
+/**
+ * Months of the Resumo geral month list: every month with fuel sales, dated expenses, a separate
+ * account entry or an active fixed line, up to the current month, newest first.
+ */
+export function monthsWithData(input: {
+  current: string;
+  fuelMonths: readonly string[];
+  expenseMonths: readonly string[];
+  accountMonths: readonly string[];
+  fixedRanges: readonly { startMonth: string; endMonth: string | null }[];
+  limit?: number;
+}): string[] {
+  const months = new Set<string>();
+  const add = (month: string) => {
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month <= input.current) months.add(month);
+  };
+  [...input.fuelMonths, ...input.expenseMonths, ...input.accountMonths].forEach(add);
+  for (const range of input.fixedRanges) {
+    const last = range.endMonth === null || range.endMonth > input.current ? input.current : range.endMonth;
+    let month = range.startMonth;
+    for (let guard = 0; month <= last && guard < 240; guard += 1) {
+      add(month);
+      const [year, value] = month.split("-").map(Number);
+      month = new Date(Date.UTC(year, value, 1)).toISOString().slice(0, 7);
+    }
+  }
+  return [...months].sort().reverse().slice(0, input.limit ?? 36);
+}

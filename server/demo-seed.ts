@@ -202,7 +202,14 @@ export async function seedDemo(log: Log = console.log) {
     nozzles.push({ id, productIndex, tankIndex: productIndex, share, counter: BigInt(int(150_000, 900_000)) * 1000n });
   }
   log("Pista cadastrada: 3 combustíveis, 3 tanques, 2 bombas, 5 bicos.");
-  const firstDay = shiftDate(today, -FUEL_DAYS);
+  // With a past closed month the demo holds that month only: the station opens the day before
+  // (prices, loads, meter baselines) and sells from the 1st to the last day. Otherwise it holds
+  // the last FUEL_DAYS days up to now.
+  const closedStart = profile.closedMonth ? `${profile.closedMonth.month}-01` : null;
+  const onlyClosed = closedStart !== null && lastDayOf(profile.closedMonth!.month) < today;
+  const firstDay = onlyClosed ? shiftDate(closedStart!, -1) : shiftDate(today, -FUEL_DAYS);
+  const lastDate = onlyClosed ? lastDayOf(profile.closedMonth!.month) : today;
+  const salesFrom = onlyClosed ? closedStart! : firstDay;
 
   // Closed month: the station's own monthly report, reproduced to the milliliter and the cent.
   // Its readings are planned up front (random day-to-day shape, exact totals). Sales run at two
@@ -327,6 +334,13 @@ export async function seedDemo(log: Log = console.log) {
   }
 
   // Opening day: prices, first loads and meter baselines --------------------------------------
+  if (onlyClosed) {
+    // No sales on the opening day, so the closed month's low price is the opening price.
+    for (const [index, plan] of closedPlans) {
+      prices[index] = plan.lowPrice;
+      costs[index] = Math.round(plan.costPerLiter);
+    }
+  }
   const start = at(firstDay, "05:00");
   for (const [index, product] of products.entries()) {
     await createFuelPrice(manager, {
@@ -443,7 +457,7 @@ export async function seedDemo(log: Log = console.log) {
   let priceChanges = 0;
   /** Estimated fuel revenue per `date|shift`, so the demo cash register matches the pista. */
   const shiftRevenue = new Map<string, number>();
-  for (let day = 0; day <= FUEL_DAYS; day += 1) {
+  for (let day = 0; shiftDate(firstDay, day) <= lastDate; day += 1) {
     const date = shiftDate(firstDay, day);
     const schedule = scheduleFor(date);
     const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
@@ -468,7 +482,7 @@ export async function seedDemo(log: Log = console.log) {
 
     for (const shift of schedule.shifts) {
       const end = at(date, shift.end);
-      if (end.getTime() > now.getTime() - 60_000) continue;
+      if (date < salesFrom || end.getTime() > now.getTime() - 60_000) continue;
       const dayFactor = dayFactorOf(date, schedule.kind);
       const slotKey = `${date}|${shift.id}`;
       const slot = closedSlotIndex.get(slotKey);
@@ -562,7 +576,8 @@ export async function seedDemo(log: Log = console.log) {
       effectiveFrom: firstDay,
     })),
   );
-  const startMonth = firstDay.slice(0, 7);
+  const startMonth = onlyClosed ? profile.closedMonth!.month : firstDay.slice(0, 7);
+  const endMonth = onlyClosed ? profile.closedMonth!.month : null;
   // Recurring lines of the DRE (and other revenue) as monthly fixed amounts spread per day.
   const fixed = [...profile.otherRevenue, ...profile.fixed];
   await database.insert(businessFixedCosts).values(
@@ -572,15 +587,15 @@ export async function seedDemo(log: Log = console.log) {
       description: line.description,
       monthlyAmountCents: BigInt(line.monthlyCents),
       startMonth,
+      endMonth,
     })),
   );
   // Occasional lines (férias, IBAMA, CSLL, IRPJ, seguros…) as a dated expense on the 15th of each
   // month with the monthly average, so every month carries its share.
   const expenses: { expenseDate: string; category: string; description: string; amountCents: bigint }[] = [];
-  for (let day = 0; day <= FUEL_DAYS; day += 1) {
+  for (let day = 0; shiftDate(firstDay, day) <= lastDate; day += 1) {
     const date = shiftDate(firstDay, day);
-    if (date > today) break;
-    if (!date.endsWith("-15")) continue;
+    if (date < `${startMonth}-01` || !date.endsWith("-15")) continue;
     for (const line of profile.occasional) {
       if (line.monthlyCents <= 0) continue;
       expenses.push({ expenseDate: date, category: line.category, description: line.description, amountCents: BigInt(line.monthlyCents) });
@@ -631,13 +646,15 @@ export async function seedDemo(log: Log = console.log) {
   );
   log(`Metas de KPI: ${targets.length} definidas.`);
 
-  // Cash: last CASH_DAYS days, every shift opened, moved and closed ---------------------------
+  // Cash: the closed month (or the last CASH_DAYS days), every shift opened, moved and closed ---------------------------
   const cashier = await cashScope(people.cashier);
   const managerCash = await cashScope(people.manager);
   let turns = 0;
   let movementsTotal = 0;
-  for (let day = CASH_DAYS; day >= 0; day -= 1) {
-    const date = shiftDate(today, -day);
+  const cashDates = onlyClosed
+    ? Array.from({ length: Number(lastDate.slice(8, 10)) }, (_, index) => shiftDate(closedStart!, index))
+    : Array.from({ length: CASH_DAYS + 1 }, (_, index) => shiftDate(today, index - CASH_DAYS));
+  for (const date of cashDates) {
     for (const shift of getScheduleForDate(date).shifts) {
       const shiftStart = at(date, shift.start);
       const shiftEnd = at(date, shift.end);
